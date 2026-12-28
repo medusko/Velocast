@@ -3,6 +3,50 @@ package com.medusko.velocast.model
 import java.util.Locale
 import kotlin.math.*
 
+enum class DisplayMode(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    DARK_OBSIDIAN(
+        id = "dark",
+        label = "Dark Obsidian",
+        shortLabel = "Dark",
+        description = "Midnight slate surfaces with high-contrast cycling telemetry."
+    ),
+    OLED_BLACK(
+        id = "oled",
+        label = "OLED Pure Black",
+        shortLabel = "OLED",
+        description = "True #000000 black background for maximum OLED contrast and battery life."
+    ),
+    WARM_LINEN(
+        id = "light",
+        label = "Warm Linen",
+        shortLabel = "Light",
+        description = "Daylight-legible warm ivory surfaces for bright outdoor rides."
+    ),
+    FEELS_LIKE(
+        id = "feels_like",
+        label = "Feels Like",
+        shortLabel = "Feels Like",
+        description = "Dynamic blurred sky mood adapting to live temperature, clouds, rain, and daylight."
+    );
+
+    fun next(): DisplayMode = when (this) {
+        DARK_OBSIDIAN -> OLED_BLACK
+        OLED_BLACK -> WARM_LINEN
+        WARM_LINEN -> FEELS_LIKE
+        FEELS_LIKE -> DARK_OBSIDIAN
+    }
+
+    companion object {
+        fun fromId(id: String?): DisplayMode =
+            entries.firstOrNull { it.id == id } ?: DARK_OBSIDIAN
+    }
+}
+
 enum class MappingOption(
     val id: String,
     val title: String,
@@ -89,8 +133,16 @@ enum class WeatherApiOption(
 
     fun localizedDescription(distUnit: DistanceUnit): String {
         return if (this == OPEN_METEO) {
-            val hrrr = if (distUnit == DistanceUnit.MILES) "1.9 mi" else "3 km"
-            val icon = if (distUnit == DistanceUnit.MILES) "1.2 mi" else "2 km"
+            val hrrr = when (distUnit) {
+                DistanceUnit.MILES -> "1.9 mi"
+                DistanceUnit.KILOMETERS -> "3 km"
+                DistanceUnit.BOTH -> "1.9 mi / 3 km"
+            }
+            val icon = when (distUnit) {
+                DistanceUnit.MILES -> "1.2 mi"
+                DistanceUnit.KILOMETERS -> "2 km"
+                DistanceUnit.BOTH -> "1.2 mi / 2 km"
+            }
             "Combines NOAA HRRR $hrrr, DWD ICON $icon & ECMWF models for high-resolution microclimate accuracy."
         } else {
             description
@@ -128,9 +180,20 @@ enum class CameraFeedOption(
     }
 }
 
+enum class SavedRidePointLayout(val id: String, val label: String) {
+    VERTICAL_LIST("vertical", "Stacked List"),
+    HORIZONTAL_CARDS("horizontal", "Side-Scrolling Cards");
+
+    companion object {
+        fun fromId(id: String?): SavedRidePointLayout =
+            entries.firstOrNull { it.id == id } ?: VERTICAL_LIST
+    }
+}
+
 enum class TempUnit(val id: String, val label: String, val shortLabel: String) {
     FAHRENHEIT("f", "Fahrenheit (°F)", "°F"),
-    CELSIUS("c", "Celsius (°C)", "°C");
+    CELSIUS("c", "Celsius (°C)", "°C"),
+    BOTH("both", "Both (°F + °C)", "°F/°C");
 
     companion object {
         fun fromId(id: String?): TempUnit = entries.firstOrNull { it.id == id } ?: FAHRENHEIT
@@ -139,7 +202,8 @@ enum class TempUnit(val id: String, val label: String, val shortLabel: String) {
 
 enum class SpeedUnit(val id: String, val label: String, val shortLabel: String) {
     MPH("mph", "Miles/hr (mph)", "mph"),
-    KMH("kmh", "Kilometers/hr (km/h)", "km/h");
+    KMH("kmh", "Kilometers/hr (km/h)", "km/h"),
+    BOTH("both", "Both (mph + km/h)", "mph/km/h");
 
     companion object {
         fun fromId(id: String?): SpeedUnit = entries.firstOrNull { it.id == id } ?: MPH
@@ -148,7 +212,8 @@ enum class SpeedUnit(val id: String, val label: String, val shortLabel: String) 
 
 enum class DistanceUnit(val id: String, val label: String, val shortLabel: String) {
     MILES("mi", "Miles (mi)", "mi"),
-    KILOMETERS("km", "Kilometers (km)", "km");
+    KILOMETERS("km", "Kilometers (km)", "km"),
+    BOTH("both", "Both (mi + km)", "mi/km");
 
     companion object {
         fun fromId(id: String?): DistanceUnit = entries.firstOrNull { it.id == id } ?: MILES
@@ -157,7 +222,8 @@ enum class DistanceUnit(val id: String, val label: String, val shortLabel: Strin
 
 enum class ElevationUnit(val id: String, val label: String, val shortLabel: String) {
     FEET("ft", "Feet (ft)", "ft"),
-    METERS("m", "Meters (m)", "m");
+    METERS("m", "Meters (m)", "m"),
+    BOTH("both", "Both (ft + m)", "ft/m");
 
     companion object {
         fun fromId(id: String?): ElevationUnit = entries.firstOrNull { it.id == id } ?: FEET
@@ -169,7 +235,9 @@ data class UnitPreferences(
     val speedUnit: SpeedUnit = SpeedUnit.MPH,
     val distanceUnit: DistanceUnit = DistanceUnit.MILES,
     val elevationUnit: ElevationUnit = ElevationUnit.FEET
-)
+) {
+    fun shortSummary(): String = "${tempUnit.shortLabel} • ${speedUnit.shortLabel} • ${distanceUnit.shortLabel} • ${elevationUnit.shortLabel}"
+}
 
 enum class WindImpact(val label: String) {
     TAILWIND("Tailwind"),
@@ -208,19 +276,22 @@ data class WeatherSnapshot(
     val stationDistanceMiles: Double,
     val elevationFeet: Int,
     val providerUsed: String,
+    val weatherCode: Int = 1,
+    val isDaytime: Boolean = true,
     val hourly: List<HourlyForecastPoint> = emptyList(),
     val fetchedAtMillis: Long = System.currentTimeMillis()
 )
 
-data class CyclingPlace(
-    val id: String,
-    val name: String,
-    val region: String,
-    val latitude: Double,
-    val longitude: Double,
-    val elevationFeet: Int,
-    val tags: List<String> = emptyList(),
-    val weather: WeatherSnapshot? = null
+data class ElevationSample(
+    val distanceMiles: Double,
+    val elevationFeet: Int
+)
+
+data class AscentDescentSummary(
+    val totalAscentFeet: Int,
+    val totalDescentFeet: Int,
+    val minElevationFeet: Int,
+    val maxElevationFeet: Int
 )
 
 data class RouteWaypoint(
@@ -231,9 +302,13 @@ data class RouteWaypoint(
     val distanceFromStartMiles: Double = 0.0,
     val etaLabel: String = "Start",
     val bearingDeg: Int = 0,
+    val elevationFeet: Int = 0,
     val windImpact: WindImpact = WindImpact.CALM,
     val headwindComponentMph: Double = 0.0,
     val crosswindComponentMph: Double = 0.0,
+    val hasNearbyCamera: Boolean = false,
+    val overlapsStart: Boolean = false,
+    val overlapShiftSummary: String? = null,
     val weather: WeatherSnapshot? = null
 )
 
@@ -247,6 +322,10 @@ data class SavedRide(
     val averageSpeedMph: Double,
     val waypoints: List<RouteWaypoint>,
     val routeGeometry: List<Pair<Double, Double>> = emptyList(),
+    val elevationProfile: List<ElevationSample> = emptyList(),
+    val importedRoute: Boolean = false,
+    val isDemo: Boolean = false,
+    val isLoopCompleted: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -268,6 +347,8 @@ data class PublicCameraFeed(
 )
 
 object CyclingMath {
+
+    const val CAMERA_PROXIMITY_LIMIT_MILES = 5.0
 
     fun cardinalFromDegrees(deg: Int): String {
         val dirs = arrayOf("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
@@ -318,45 +399,132 @@ object CyclingMath {
         return Triple(impact, headwind, crosswind)
     }
 
-    fun formatTemp(tempF: Double, units: UnitPreferences): String {
-        return if (units.tempUnit == TempUnit.FAHRENHEIT) {
-            "${tempF.roundToInt()}°F"
+    fun computeAscentDescent(
+        waypoints: List<RouteWaypoint>,
+        elevationProfile: List<ElevationSample> = emptyList()
+    ): AscentDescentSummary {
+        val samples = if (elevationProfile.size >= 2) {
+            elevationProfile.map { it.elevationFeet }
         } else {
-            val c = (tempF - 32.0) * 5.0 / 9.0
-            "${c.roundToInt()}°C"
+            waypoints.map { if (it.elevationFeet > 0) it.elevationFeet else (it.weather?.elevationFeet ?: 0) }
+                .filter { it > 0 }
+        }
+        if (samples.isEmpty()) {
+            return AscentDescentSummary(0, 0, 0, 0)
+        }
+        var ascent = 0
+        var descent = 0
+        for (i in 1 until samples.size) {
+            val delta = samples[i] - samples[i - 1]
+            if (delta > 8) ascent += delta
+            else if (delta < -8) descent += abs(delta)
+        }
+        return AscentDescentSummary(
+            totalAscentFeet = ascent,
+            totalDescentFeet = descent,
+            minElevationFeet = samples.minOrNull() ?: 0,
+            maxElevationFeet = samples.maxOrNull() ?: 0
+        )
+    }
+
+    fun formatAscentDescentLine(
+        summary: AscentDescentSummary,
+        units: UnitPreferences
+    ): String {
+        val up = formatElevation(summary.totalAscentFeet, units)
+        val down = formatElevation(summary.totalDescentFeet, units)
+        val peak = formatElevation(summary.maxElevationFeet, units)
+        val terrainProfile = when {
+            summary.totalAscentFeet >= 1500 && summary.totalDescentFeet >= 1200 -> "Major climb & fast descent"
+            summary.totalAscentFeet >= 1200 -> "Sustained mountain climb"
+            summary.totalDescentFeet >= 1200 -> "Extended downhill run"
+            summary.totalAscentFeet >= 450 -> "Rolling hills"
+            else -> "Flat / gentle grade"
+        }
+        return "Ascent +$up • Descent -$down • Peak $peak ($terrainProfile)"
+    }
+
+    fun describeOverlapShift(
+        startWp: RouteWaypoint,
+        returnWp: RouteWaypoint,
+        units: UnitPreferences
+    ): String? {
+        val w0 = startWp.weather ?: return null
+        val w1 = returnWp.weather ?: return null
+
+        val tempDeltaF = w1.temperatureF - w0.temperatureF
+        val windDeltaMph = w1.windSpeedMph - w0.windSpeedMph
+        val dirShifted = abs(((w1.windDirectionDeg - w0.windDirectionDeg + 540) % 360) - 180) >= 22
+
+        val tempPart = when {
+            abs(tempDeltaF) < 1.0 -> "Temp steady (${formatTemp(w1.temperatureF, units)})"
+            tempDeltaF > 0 -> "Temp +${formatTempDelta(tempDeltaF, units)} (${formatTemp(w0.temperatureF, units)} -> ${formatTemp(w1.temperatureF, units)})"
+            else -> "Temp -${formatTempDelta(abs(tempDeltaF), units)} (${formatTemp(w0.temperatureF, units)} -> ${formatTemp(w1.temperatureF, units)})"
+        }
+
+        val windPart = if (abs(windDeltaMph) < 1.5 && !dirShifted && startWp.windImpact == returnWp.windImpact) {
+            "Wind steady (${formatSpeed(w1.windSpeedMph, units)} ${w1.windCardinal})"
+        } else {
+            "Wind ${formatSpeed(w0.windSpeedMph, units)} ${w0.windCardinal} -> ${formatSpeed(w1.windSpeedMph, units)} ${w1.windCardinal} (${returnWp.windImpact.label})"
+        }
+
+        return "Return / Overlap (${returnWp.etaLabel}): $tempPart • $windPart"
+    }
+
+    private fun formatTempDelta(deltaF: Double, units: UnitPreferences): String {
+        val df = deltaF.roundToInt().coerceAtLeast(1)
+        val dc = (deltaF * 5.0 / 9.0).roundToInt().coerceAtLeast(1)
+        return when (units.tempUnit) {
+            TempUnit.FAHRENHEIT -> "${df}°F"
+            TempUnit.CELSIUS -> "${dc}°C"
+            TempUnit.BOTH -> "${df}°F / ${dc}°C"
+        }
+    }
+
+    fun formatTemp(tempF: Double, units: UnitPreferences): String {
+        val f = tempF.roundToInt()
+        val c = ((tempF - 32.0) * 5.0 / 9.0).roundToInt()
+        return when (units.tempUnit) {
+            TempUnit.FAHRENHEIT -> "${f}°F"
+            TempUnit.CELSIUS -> "${c}°C"
+            TempUnit.BOTH -> "${f}°F / ${c}°C"
         }
     }
 
     fun formatSpeed(mph: Double, units: UnitPreferences): String {
-        return if (units.speedUnit == SpeedUnit.MPH) {
-            "${mph.roundToInt()} mph"
-        } else {
-            val kmh = mph * 1.60934
-            "${kmh.roundToInt()} km/h"
+        val mphVal = mph.roundToInt()
+        val kmhVal = (mph * 1.60934).roundToInt()
+        return when (units.speedUnit) {
+            SpeedUnit.MPH -> "$mphVal mph"
+            SpeedUnit.KMH -> "$kmhVal km/h"
+            SpeedUnit.BOTH -> "$mphVal mph / $kmhVal km/h"
         }
     }
 
     fun formatDistance(miles: Double, units: UnitPreferences): String {
-        return if (units.distanceUnit == DistanceUnit.MILES) {
-            String.format(Locale.US, "%.1f mi", miles)
-        } else {
-            String.format(Locale.US, "%.1f km", miles * 1.60934)
+        val miStr = String.format(Locale.US, "%.1f mi", miles)
+        val kmStr = String.format(Locale.US, "%.1f km", miles * 1.60934)
+        return when (units.distanceUnit) {
+            DistanceUnit.MILES -> miStr
+            DistanceUnit.KILOMETERS -> kmStr
+            DistanceUnit.BOTH -> "$miStr / $kmStr"
         }
     }
 
     fun formatElevation(feet: Int, units: UnitPreferences): String {
-        return if (units.elevationUnit == ElevationUnit.FEET) {
-            "$feet ft"
-        } else {
-            "${(feet * 0.3048).roundToInt()} m"
+        val m = (feet * 0.3048).roundToInt()
+        return when (units.elevationUnit) {
+            ElevationUnit.FEET -> "$feet ft"
+            ElevationUnit.METERS -> "$m m"
+            ElevationUnit.BOTH -> "$feet ft / $m m"
         }
     }
 
     fun formatResolutionSpan(distUnit: DistanceUnit): String {
-        return if (distUnit == DistanceUnit.MILES) {
-            "0.6–1.9 mi"
-        } else {
-            "1–3 km"
+        return when (distUnit) {
+            DistanceUnit.MILES -> "0.6-1.9 mi"
+            DistanceUnit.KILOMETERS -> "1-3 km"
+            DistanceUnit.BOTH -> "0.6-1.9 mi / 1-3 km"
         }
     }
 

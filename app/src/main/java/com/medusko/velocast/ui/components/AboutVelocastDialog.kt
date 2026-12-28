@@ -244,7 +244,7 @@ fun AboutVelocastDialog(
                             letterSpacing = 0.8.sp
                         )
                         Text(
-                            text = "Velocast predicts weather, wind vectors, UV exposure, rain probability, and sunrise/sunset where you are riding to—not just where you start.\n\nBy combining $resSpan regional numerical weather models with physical station telemetry and time-interpolated route waypoints, cyclists can plan around headwinds, coastal fog, and mountain pass storms.",
+                            text = "Velocast predicts weather, wind vectors, elevation gain, UV exposure, rain probability, and sunrise/sunset where you are riding to, rather than only where you start.\n\nBy combining $resSpan regional numerical weather models with physical station telemetry and time-interpolated route waypoints, cyclists can plan around headwinds, coastal fog, and mountain pass storms.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             lineHeight = 17.sp

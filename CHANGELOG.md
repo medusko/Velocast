@@ -2,6 +2,18 @@
 
 All notable changes to **Velocast** are documented in this file.
 
+## [android-v1.0.2-Beta] - 2026-12-28
+
+### Added & Improved
+- **Streamlined 3-Tab Layout & Floating Bottom Dock:** Removed the `Places` tab and predefined 150-place database. Opens directly on a clean, blank **Plan a Ride** map centered on your live first-boot GPS location, alongside **Saved Rides** and compact expandable **Options** in a low-profile floating capsule navigation bar.
+- **Draggable Map Waypoints, Loop Completion & Overlap Detection:** Added drag-and-drop marker repositioning, bottom-right `+` / `-` zoom controls, a compact bottom-left `(i)` tips button, and a **"Set as Last Point (Complete Loop)"** action when tapping Point 1. Dragging a point onto Point 1 prompts **Complete the loop?** (`Yes` / `No`), notes wind and temperature shifts on overlapping return passes, and prompts before extending a completed loop.
+- **Blue Route Polyline & Save-to-Summary Flow:** Changed route polylines from orange to cycling blue (`#2979FF`) so routes never resemble amber crosswinds. Saving a ride opens a read-only **Full Ride Summary** with an **Edit Route** button, and prompts to **Update Current** or **Create New Version** when saving edits to an existing route.
+- **Temperature, Wind & Elevation Graph + Midpoint Finder:** Added an interactive **Temperature over Distance** chart colored by wind direction/impact with a superimposed elevation silhouette, an ascent/descent summary line directly below distance/duration, and a **Find Points In Between** (`Add Midpoints`) action to sample intermediate road points and refresh arrival forecasts.
+- **Default Demo Loop & 5-Mile Camera Proximity:** Replaced default saved rides with the **Woodside, Old La Honda & Kings Mtn Loop** demo ride. Map cameras default to `OFF` while planning, appear once saved when within 5 miles, and disable camera buttons whenever no live camera exists within 5 miles.
+- **4 Display Modes (`Dark Obsidian`, `OLED Pure Black`, `Warm Linen`, `Feels Like`):** Added true `#000000` **OLED Pure Black** and dynamic blurred-sky **Feels Like** weather moods matching Hallstat, switchable from the top bar and Options.
+- **Compact Expandable Options & Dual Measurement Units:** Consolidated Options into five collapsible accordion sections, keeping **Strava & GPX Route Import**, **Pick Day & Time** departure picker, delete/clear confirmation toggles (default on), **Stacked List / Side-Scrolling Cards** toggle, and independent Imperial/Metric/**Both** units for Temperature, Speed, Distance, and Elevation.
+- **Map Tile & Status Bar Fixes:** Replaced the broken Carto `Regular` tile endpoint with a live zero-key street basemap, synced system bar icon contrast dynamically with light/dark display modes, fixed camera distance badge wrapping, and updated README screenshots across modes.
+
 ## [android-v1.0.1-Beta] - 2026-11-08
 
 ### Added & Improved

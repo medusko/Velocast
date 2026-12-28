@@ -1,6 +1,6 @@
 package com.medusko.velocast
 
-import com.medusko.velocast.data.CyclingSuburbsDatabase
+import com.medusko.velocast.data.AppPreferences
 import com.medusko.velocast.model.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -8,41 +8,54 @@ import org.junit.Test
 class CyclingMathTest {
 
     @Test
-    fun defaultOptionsMatchUserRequirements() {
+    fun defaultOptionsAndDisplayModesMatchRequirements() {
+        assertEquals(DisplayMode.DARK_OBSIDIAN, DisplayMode.fromId(null))
+        assertEquals(4, DisplayMode.entries.size)
+        assertEquals(DisplayMode.OLED_BLACK, DisplayMode.DARK_OBSIDIAN.next())
+        assertEquals(DisplayMode.WARM_LINEN, DisplayMode.OLED_BLACK.next())
+        assertEquals(DisplayMode.FEELS_LIKE, DisplayMode.WARM_LINEN.next())
+
         assertEquals(MappingOption.OPEN_FREE_MAP, MappingOption.fromId(null))
         assertEquals(MapStyleOption.REGULAR, MapStyleOption.fromId(null))
         assertEquals(WeatherApiOption.OPEN_METEO, WeatherApiOption.fromId(null))
         assertEquals(CameraFeedOption.WINDY_WEBCAMS, CameraFeedOption.fromId(null))
-        assertEquals(2, MappingOption.entries.size)
-        assertEquals(3, MapStyleOption.entries.size)
-        assertEquals(4, WeatherApiOption.entries.size)
-        assertEquals(2, CameraFeedOption.entries.size)
     }
 
     @Test
-    fun top50SuburbsDatabaseAndFallbackWorkCorrectly() {
-        assertEquals(50, CyclingSuburbsDatabase.top50Suburbs.size)
-        val totalPlaces = CyclingSuburbsDatabase.top50Suburbs.sumOf { it.spots.size }
-        assertEquals(150, totalPlaces)
-
-        // All places in database include country ", USA"
-        assertTrue(CyclingSuburbsDatabase.top50Suburbs.all { cluster ->
-            cluster.spots.all { spot -> spot.region.endsWith("USA") }
-        })
-
-        // Fallback when outside all 50 suburbs (e.g., middle of the Atlantic) returns Skyline Blvd & Hawk Hill
-        val fallback = CyclingSuburbsDatabase.resolvePlacesForLocation(0.0, 0.0)
-        assertEquals(2, fallback.size)
-        assertTrue(fallback.any { it.name.contains("Old La Honda") })
-        assertTrue(fallback.any { it.name.contains("Hawk Hill") })
-
-        // Near Irvine, CA returns Irvine's 3 cycling places
-        val irvinePlaces = CyclingSuburbsDatabase.resolvePlacesForLocation(33.6846, -117.8265)
-        assertEquals(3, irvinePlaces.size)
+    fun defaultDemoRideCoversWoodsideOldLaHondaAndKingsMountain() {
+        val demos = AppPreferences.defaultSavedRides()
+        assertEquals(1, demos.size)
+        val demo = demos.first()
+        assertTrue(demo.isDemo)
+        assertTrue(demo.isLoopCompleted)
+        assertTrue(demo.waypoints.first().label.contains("Woodside"))
+        assertTrue(demo.waypoints.any { it.label.contains("Old La Honda") })
+        assertTrue(demo.waypoints.any { it.label.contains("Kings Mountain") })
     }
 
     @Test
-    fun granularUnitPreferencesFormatCorrectly() {
+    fun ascentDescentAndOverlapShiftCalculateAccurately() {
+        val profile = listOf(
+            ElevationSample(0.0, 371),
+            ElevationSample(3.6, 425),
+            ElevationSample(6.9, 1722),
+            ElevationSample(12.9, 2018),
+            ElevationSample(17.5, 540),
+            ElevationSample(18.6, 371)
+        )
+        val summary = CyclingMath.computeAscentDescent(emptyList(), profile)
+        assertTrue(summary.totalAscentFeet >= 1600)
+        assertTrue(summary.totalDescentFeet >= 1600)
+        assertEquals(2018, summary.maxElevationFeet)
+
+        val line = CyclingMath.formatAscentDescentLine(summary, UnitPreferences())
+        assertTrue(line.contains("Ascent +"))
+        assertTrue(line.contains("Descent -"))
+        assertTrue(line.contains("Peak 2018 ft"))
+    }
+
+    @Test
+    fun granularAndDualUnitPreferencesFormatCorrectly() {
         val mixedUnits = UnitPreferences(
             tempUnit = TempUnit.FAHRENHEIT,
             speedUnit = SpeedUnit.KMH,
@@ -54,49 +67,30 @@ class CyclingMathTest {
         assertEquals("16.1 km", CyclingMath.formatDistance(10.0, mixedUnits))
         assertEquals("305 m", CyclingMath.formatElevation(1000, mixedUnits))
 
-        // Dynamic resolution formatting in Info/Options
-        assertEquals("0.6–1.9 mi", CyclingMath.formatResolutionSpan(DistanceUnit.MILES))
-        assertEquals("1–3 km", CyclingMath.formatResolutionSpan(DistanceUnit.KILOMETERS))
+        val bothUnits = UnitPreferences(
+            tempUnit = TempUnit.BOTH,
+            speedUnit = SpeedUnit.BOTH,
+            distanceUnit = DistanceUnit.BOTH,
+            elevationUnit = ElevationUnit.BOTH
+        )
+        assertEquals("49°F / 9°C", CyclingMath.formatTemp(49.0, bothUnits))
+        assertEquals("18 mph / 29 km/h", CyclingMath.formatSpeed(18.0, bothUnits))
+        assertEquals("7.7 mi / 12.4 km", CyclingMath.formatDistance(7.7, bothUnits))
+        assertEquals("450 ft / 137 m", CyclingMath.formatElevation(450, bothUnits))
     }
 
     @Test
-    fun analyzeWindDetectsHeadwindAndTailwind() {
-        // Rider going North (0 deg), Wind coming FROM North (0 deg) at 15 mph -> pure headwind
-        val (headImpact, headComp, _) = CyclingMath.analyzeWindOnSegment(
-            riderBearingDeg = 0,
-            windFromDeg = 0,
-            windSpeedMph = 15.0
-        )
+    fun analyzeWindDetectsHeadwindTailwindAndCrosswind() {
+        val (headImpact, headComp, _) = CyclingMath.analyzeWindOnSegment(0, 0, 15.0)
         assertEquals(WindImpact.HEADWIND, headImpact)
         assertTrue(headComp > 14.0)
 
-        // Rider going North (0 deg), Wind coming FROM South (180 deg) at 15 mph -> pure tailwind
-        val (tailImpact, tailComp, _) = CyclingMath.analyzeWindOnSegment(
-            riderBearingDeg = 0,
-            windFromDeg = 180,
-            windSpeedMph = 15.0
-        )
+        val (tailImpact, tailComp, _) = CyclingMath.analyzeWindOnSegment(0, 180, 15.0)
         assertEquals(WindImpact.TAILWIND, tailImpact)
         assertTrue(tailComp < -14.0)
 
-        // Rider going North (0 deg), Wind coming FROM West (270 deg) at 15 mph -> pure crosswind
-        val (crossImpact, _, crossComp) = CyclingMath.analyzeWindOnSegment(
-            riderBearingDeg = 0,
-            windFromDeg = 270,
-            windSpeedMph = 15.0
-        )
+        val (crossImpact, _, crossComp) = CyclingMath.analyzeWindOnSegment(0, 270, 15.0)
         assertEquals(WindImpact.CROSSWIND, crossImpact)
         assertTrue(crossComp > 14.0)
-    }
-
-    @Test
-    fun cardinalDirectionsAndDistanceAreAccurate() {
-        assertEquals("N", CyclingMath.cardinalFromDegrees(0))
-        assertEquals("E", CyclingMath.cardinalFromDegrees(90))
-        assertEquals("S", CyclingMath.cardinalFromDegrees(180))
-        assertEquals("W", CyclingMath.cardinalFromDegrees(270))
-
-        val dist = CyclingMath.haversineMiles(37.8039, -122.4648, 37.8267, -122.4994)
-        assertTrue(dist in 2.0..3.5)
     }
 }

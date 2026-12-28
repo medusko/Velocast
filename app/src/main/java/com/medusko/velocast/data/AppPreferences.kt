@@ -11,6 +11,10 @@ class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("velocast_prefs", Context.MODE_PRIVATE)
 
+    var displayMode: DisplayMode
+        get() = DisplayMode.fromId(prefs.getString("display_mode_v3", DisplayMode.DARK_OBSIDIAN.id))
+        set(value) = prefs.edit().putString("display_mode_v3", value.id).apply()
+
     var mappingOption: MappingOption
         get() = MappingOption.fromId(prefs.getString("mapping_option", MappingOption.OPEN_FREE_MAP.id))
         set(value) = prefs.edit().putString("mapping_option", value.id).apply()
@@ -57,17 +61,15 @@ class AppPreferences(context: Context) {
             elevationUnit = value.elevationUnit
         }
 
-    var isDarkMode: Boolean
-        get() = prefs.getBoolean("is_dark_mode", true)
-        set(value) = prefs.edit().putBoolean("is_dark_mode", value).apply()
+    var confirmRouteDeletes: Boolean
+        get() = prefs.getBoolean("confirm_route_deletes_v2", true)
+        set(value) = prefs.edit().putBoolean("confirm_route_deletes_v2", value).apply()
 
-    var confirmWaypointDelete: Boolean
-        get() = prefs.getBoolean("confirm_waypoint_delete", false)
-        set(value) = prefs.edit().putBoolean("confirm_waypoint_delete", value).apply()
-
-    var hasResolvedInitialGpsPlaces: Boolean
-        get() = prefs.getBoolean("has_resolved_gps_places_v2", false)
-        set(value) = prefs.edit().putBoolean("has_resolved_gps_places_v2", value).apply()
+    var savedRidePointLayout: SavedRidePointLayout
+        get() = SavedRidePointLayout.fromId(
+            prefs.getString("saved_ride_point_layout", SavedRidePointLayout.VERTICAL_LIST.id)
+        )
+        set(value) = prefs.edit().putString("saved_ride_point_layout", value.id).apply()
 
     var weatherApiKey: String
         get() = prefs.getString("weather_api_key", "") ?: ""
@@ -81,64 +83,46 @@ class AppPreferences(context: Context) {
         get() = prefs.getString("windy_api_key", "") ?: ""
         set(value) = prefs.edit().putString("windy_api_key", value.trim()).apply()
 
-    fun loadSavedPlaces(): List<CyclingPlace> {
-        val raw = prefs.getString("saved_places_json_v2", null)
-        if (raw.isNullOrBlank()) {
-            val defaults = CyclingSuburbsDatabase.fallbackDefaultPlaces
-            savePlaces(defaults)
-            return defaults
-        }
-        return try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<CyclingPlace>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val tagsArr = obj.optJSONArray("tags")
-                val tags = mutableListOf<String>()
-                if (tagsArr != null) {
-                    for (t in 0 until tagsArr.length()) {
-                        tags.add(tagsArr.getString(t))
-                    }
-                }
-                list.add(
-                    CyclingPlace(
-                        id = obj.getString("id"),
-                        name = obj.getString("name"),
-                        region = CyclingMath.ensureCountryInRegion(obj.optString("region", "CA, USA")),
-                        latitude = obj.getDouble("latitude"),
-                        longitude = obj.getDouble("longitude"),
-                        elevationFeet = obj.optInt("elevationFeet", 150),
-                        tags = tags
-                    )
-                )
-            }
-            if (list.isEmpty()) CyclingSuburbsDatabase.fallbackDefaultPlaces else list
-        } catch (_: Exception) {
-            CyclingSuburbsDatabase.fallbackDefaultPlaces
-        }
-    }
+    var stravaClientId: String
+        get() = prefs.getString("strava_client_id", "") ?: ""
+        set(value) = prefs.edit().putString("strava_client_id", value.trim()).apply()
 
-    fun savePlaces(places: List<CyclingPlace>) {
-        val arr = JSONArray()
-        for (p in places) {
-            val obj = JSONObject().apply {
-                put("id", p.id)
-                put("name", p.name)
-                put("region", CyclingMath.ensureCountryInRegion(p.region))
-                put("latitude", p.latitude)
-                put("longitude", p.longitude)
-                put("elevationFeet", p.elevationFeet)
-                val tArr = JSONArray()
-                p.tags.forEach { tArr.put(it) }
-                put("tags", tArr)
-            }
-            arr.put(obj)
-        }
-        prefs.edit().putString("saved_places_json_v2", arr.toString()).apply()
+    var stravaClientSecret: String
+        get() = prefs.getString("strava_client_secret", "") ?: ""
+        set(value) = prefs.edit().putString("strava_client_secret", value.trim()).apply()
+
+    var stravaAccessToken: String
+        get() = prefs.getString("strava_access_token", "") ?: ""
+        set(value) = prefs.edit().putString("strava_access_token", value).apply()
+
+    var stravaRefreshToken: String
+        get() = prefs.getString("strava_refresh_token", "") ?: ""
+        set(value) = prefs.edit().putString("strava_refresh_token", value).apply()
+
+    var stravaExpiresAt: Long
+        get() = prefs.getLong("strava_expires_at", 0L)
+        set(value) = prefs.edit().putLong("strava_expires_at", value).apply()
+
+    var stravaAthleteId: Long
+        get() = prefs.getLong("strava_athlete_id", 0L)
+        set(value) = prefs.edit().putLong("strava_athlete_id", value).apply()
+
+    var stravaAthleteName: String
+        get() = prefs.getString("strava_athlete_name", "") ?: ""
+        set(value) = prefs.edit().putString("strava_athlete_name", value).apply()
+
+    fun clearStravaAuth() {
+        prefs.edit()
+            .remove("strava_access_token")
+            .remove("strava_refresh_token")
+            .remove("strava_expires_at")
+            .remove("strava_athlete_id")
+            .remove("strava_athlete_name")
+            .apply()
     }
 
     fun loadSavedRides(): List<SavedRide> {
-        val raw = prefs.getString("saved_rides_json", null)
+        val raw = prefs.getString("saved_rides_json_v3", null)
         if (raw.isNullOrBlank()) {
             val defaults = defaultSavedRides()
             saveRides(defaults)
@@ -147,15 +131,10 @@ class AppPreferences(context: Context) {
         return try {
             val arr = JSONArray(raw)
             val list = mutableListOf<SavedRide>()
-            val currentPlaces = loadSavedPlaces()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val id = obj.getString("id")
                 val name = obj.getString("name")
-                // Remove PCH Coastal & Latigo Canyon Climb per user request
-                if (id == "ride_malibu_latigo" || name.contains("Latigo", ignoreCase = true)) {
-                    continue
-                }
                 val wpArr = obj.getJSONArray("waypoints")
                 val waypoints = mutableListOf<RouteWaypoint>()
                 for (w in 0 until wpArr.length()) {
@@ -168,28 +147,46 @@ class AppPreferences(context: Context) {
                             longitude = wObj.getDouble("longitude"),
                             distanceFromStartMiles = wObj.optDouble("distanceFromStartMiles", 0.0),
                             etaLabel = wObj.optString("etaLabel", ""),
-                            bearingDeg = wObj.optInt("bearingDeg", 0)
+                            bearingDeg = wObj.optInt("bearingDeg", 0),
+                            elevationFeet = wObj.optInt("elevationFeet", 0),
+                            overlapsStart = wObj.optBoolean("overlapsStart", false)
                         )
                     )
                 }
-                val firstPt = waypoints.firstOrNull()
-                val closestPlace = obj.optString("closestPlaceName", "").ifBlank {
-                    if (firstPt != null) {
-                        CyclingSuburbsDatabase.findClosestPlaceName(firstPt.latitude, firstPt.longitude, currentPlaces)
-                    } else {
-                        "Marin Headlands • Hawk Hill (Sausalito, CA, USA)"
+                val polyStr = obj.optString("routePolyline", "")
+                val routeGeom = if (polyStr.isNotBlank()) {
+                    PolylineCodec.decode(polyStr)
+                } else {
+                    emptyList()
+                }
+                val elevArr = obj.optJSONArray("elevationProfile")
+                val elevProfile = mutableListOf<ElevationSample>()
+                if (elevArr != null) {
+                    for (e in 0 until elevArr.length()) {
+                        val eObj = elevArr.getJSONObject(e)
+                        elevProfile.add(
+                            ElevationSample(
+                                distanceMiles = eObj.optDouble("d", 0.0),
+                                elevationFeet = eObj.optInt("e", 0)
+                            )
+                        )
                     }
                 }
                 list.add(
                     SavedRide(
                         id = id,
                         name = name,
-                        closestPlaceName = closestPlace,
+                        closestPlaceName = obj.optString("closestPlaceName", "Woodside, CA, USA"),
                         region = obj.optString("region", "Custom Cycling Route"),
-                        totalDistanceMiles = obj.optDouble("totalDistanceMiles", 15.0),
-                        estimatedMinutes = obj.optInt("estimatedMinutes", 60),
+                        totalDistanceMiles = obj.optDouble("totalDistanceMiles", 18.4),
+                        estimatedMinutes = obj.optInt("estimatedMinutes", 74),
                         averageSpeedMph = obj.optDouble("averageSpeedMph", 15.0),
                         waypoints = waypoints,
+                        routeGeometry = routeGeom,
+                        elevationProfile = elevProfile,
+                        importedRoute = obj.optBoolean("importedRoute", false),
+                        isDemo = obj.optBoolean("isDemo", false),
+                        isLoopCompleted = obj.optBoolean("isLoopCompleted", false),
                         createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
                     )
                 )
@@ -211,6 +208,24 @@ class AppPreferences(context: Context) {
                 put("totalDistanceMiles", r.totalDistanceMiles)
                 put("estimatedMinutes", r.estimatedMinutes)
                 put("averageSpeedMph", r.averageSpeedMph)
+                put("importedRoute", r.importedRoute)
+                put("isDemo", r.isDemo)
+                put("isLoopCompleted", r.isLoopCompleted)
+                if (r.routeGeometry.size >= 2) {
+                    put("routePolyline", PolylineCodec.encode(r.routeGeometry))
+                }
+                if (r.elevationProfile.isNotEmpty()) {
+                    val eArr = JSONArray()
+                    r.elevationProfile.forEach { sample ->
+                        eArr.put(
+                            JSONObject().apply {
+                                put("d", sample.distanceMiles)
+                                put("e", sample.elevationFeet)
+                            }
+                        )
+                    }
+                    put("elevationProfile", eArr)
+                }
                 put("createdAtMillis", r.createdAtMillis)
                 val wpArr = JSONArray()
                 r.waypoints.forEach { wp ->
@@ -223,6 +238,8 @@ class AppPreferences(context: Context) {
                             put("distanceFromStartMiles", wp.distanceFromStartMiles)
                             put("etaLabel", wp.etaLabel)
                             put("bearingDeg", wp.bearingDeg)
+                            put("elevationFeet", wp.elevationFeet)
+                            put("overlapsStart", wp.overlapsStart)
                         }
                     )
                 }
@@ -230,41 +247,83 @@ class AppPreferences(context: Context) {
             }
             arr.put(obj)
         }
-        prefs.edit().putString("saved_rides_json", arr.toString()).apply()
+        prefs.edit().putString("saved_rides_json_v3", arr.toString()).apply()
     }
 
     companion object {
         fun defaultSavedRides(): List<SavedRide> = listOf(
             SavedRide(
-                id = "ride_hawk_hill_loop",
-                name = "Golden Gate & Hawk Hill Coastal Loop",
-                closestPlaceName = "Marin Headlands • Hawk Hill (Sausalito, CA, USA)",
-                region = "San Francisco, CA, USA → Sausalito, CA, USA",
-                totalDistanceMiles = 18.4,
+                id = "demo_woodside_olh_kings",
+                name = "Woodside, Old La Honda & Kings Mtn Loop",
+                closestPlaceName = "Woodside Rd & Cañada Rd -> Old La Honda -> Kings Mountain Rd",
+                region = "Woodside, CA, USA",
+                totalDistanceMiles = 18.6,
                 estimatedMinutes = 74,
                 averageSpeedMph = 15.0,
+                isDemo = true,
+                isLoopCompleted = true,
                 waypoints = listOf(
-                    RouteWaypoint(0, "Crissy Field Start", 37.8039, -122.4648, 0.0, "Start", 335),
-                    RouteWaypoint(1, "Golden Gate North Tower", 37.8324, -122.4795, 3.2, "+13m", 290),
-                    RouteWaypoint(2, "Hawk Hill Summit", 37.8267, -122.4994, 6.8, "+27m", 245),
-                    RouteWaypoint(3, "Point Bonita Lighthouse", 37.8156, -122.5295, 11.4, "+46m", 20),
-                    RouteWaypoint(4, "Sausalito Ferry Finish", 37.8591, -122.4853, 18.4, "+74m", 85)
-                )
-            ),
-            SavedRide(
-                id = "ride_skyline_coastal",
-                name = "Old La Honda to Pescadero Coast",
-                closestPlaceName = "Skyline Blvd • Old La Honda (Woodside, CA, USA)",
-                region = "Woodside, CA, USA → Pescadero, CA, USA",
-                totalDistanceMiles = 34.6,
-                estimatedMinutes = 138,
-                averageSpeedMph = 15.0,
-                waypoints = listOf(
-                    RouteWaypoint(0, "Woodside Bakery Start", 37.4299, -122.2539, 0.0, "Start", 215),
-                    RouteWaypoint(1, "Old La Honda Summit", 37.3728, -122.2525, 6.4, "+26m", 230),
-                    RouteWaypoint(2, "La Honda Redwood Grove", 37.3190, -122.2742, 13.8, "+55m", 245),
-                    RouteWaypoint(3, "San Gregorio Beach Hwy 1", 37.3263, -122.4008, 23.5, "+94m", 175),
-                    RouteWaypoint(4, "Pescadero Downtown", 37.2552, -122.3830, 34.6, "+138m", 110)
+                    RouteWaypoint(
+                        index = 0,
+                        label = "Woodside Rd & Cañada Rd",
+                        latitude = 37.42907,
+                        longitude = -122.25494,
+                        distanceFromStartMiles = 0.0,
+                        etaLabel = "Start",
+                        bearingDeg = 158,
+                        elevationFeet = 371
+                    ),
+                    RouteWaypoint(
+                        index = 1,
+                        label = "Old La Honda Rd Base",
+                        latitude = 37.39593,
+                        longitude = -122.24647,
+                        distanceFromStartMiles = 3.6,
+                        etaLabel = "+14m",
+                        bearingDeg = 195,
+                        elevationFeet = 425
+                    ),
+                    RouteWaypoint(
+                        index = 2,
+                        label = "Top of Old La Honda & Skyline Blvd",
+                        latitude = 37.37188,
+                        longitude = -122.25255,
+                        distanceFromStartMiles = 6.9,
+                        etaLabel = "+28m",
+                        bearingDeg = 315,
+                        elevationFeet = 1722
+                    ),
+                    RouteWaypoint(
+                        index = 3,
+                        label = "Skyline Blvd & Kings Mountain Summit",
+                        latitude = 37.42495,
+                        longitude = -122.31390,
+                        distanceFromStartMiles = 12.9,
+                        etaLabel = "+52m",
+                        bearingDeg = 82,
+                        elevationFeet = 2018
+                    ),
+                    RouteWaypoint(
+                        index = 4,
+                        label = "Kings Mountain Rd Switchbacks",
+                        latitude = 37.42899,
+                        longitude = -122.27092,
+                        distanceFromStartMiles = 17.5,
+                        etaLabel = "+70m",
+                        bearingDeg = 92,
+                        elevationFeet = 540
+                    ),
+                    RouteWaypoint(
+                        index = 5,
+                        label = "Woodside Rd & Cañada Rd (Finish)",
+                        latitude = 37.42907,
+                        longitude = -122.25494,
+                        distanceFromStartMiles = 18.6,
+                        etaLabel = "+74m",
+                        bearingDeg = 95,
+                        elevationFeet = 371,
+                        overlapsStart = true
+                    )
                 )
             )
         )

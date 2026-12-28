@@ -26,6 +26,7 @@ data class GeocodedLocation(
 data class PlannedRouteResult(
     val waypoints: List<RouteWaypoint>,
     val geometry: List<Pair<Double, Double>>,
+    val elevationProfile: List<ElevationSample>,
     val totalDistanceMiles: Double,
     val estimatedMinutes: Int
 )
@@ -147,6 +148,161 @@ class VelocastRepository(private val prefs: AppPreferences) {
         )
     )
 
+    fun closestLocalCameraDistanceMiles(lat: Double, lon: Double): Double {
+        return verifiedLiveCameras.minOfOrNull { cam ->
+            CyclingMath.haversineMiles(lat, lon, cam.latitude, cam.longitude)
+        } ?: Double.MAX_VALUE
+    }
+
+    fun hasCameraWithin5Miles(lat: Double, lon: Double): Boolean {
+        return closestLocalCameraDistanceMiles(lat, lon) <= CyclingMath.CAMERA_PROXIMITY_LIMIT_MILES
+    }
+
+    suspend fun fetchPublicCamerasNear(
+        lat: Double,
+        lon: Double,
+        maxDistanceMiles: Double = CyclingMath.CAMERA_PROXIMITY_LIMIT_MILES
+    ): List<PublicCameraFeed> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<PublicCameraFeed>()
+
+        val nearbyVerified = verifiedLiveCameras.map { cam ->
+            cam.copy(distanceMiles = CyclingMath.haversineMiles(lat, lon, cam.latitude, cam.longitude))
+        }.filter { it.distanceMiles <= maxDistanceMiles }
+
+        results.addAll(nearbyVerified)
+
+        val windyKey = prefs.windyApiKey
+        if (windyKey.isNotBlank()) {
+            try {
+                val radiusKm = (maxDistanceMiles * 1.60934).roundToInt().coerceIn(1, 25)
+                val windyUrl = String.format(
+                    Locale.US,
+                    "https://api.windy.com/webcams/api/v3/webcams?nearby=%.4f,%.4f,%d&include=images,location,urls",
+                    lat,
+                    lon,
+                    radiusKm
+                )
+                val conn = (URL(windyUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("x-windy-api-key", windyKey)
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val root = JSONObject(BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() })
+                        val cams = root.optJSONArray("webcams")
+                        if (cams != null) {
+                            for (i in 0 until cams.length()) {
+                                val c = cams.getJSONObject(i)
+                                val loc = c.optJSONObject("location") ?: continue
+                                val cLat = loc.optDouble("latitude", lat)
+                                val cLon = loc.optDouble("longitude", lon)
+                                val dist = CyclingMath.haversineMiles(lat, lon, cLat, cLon)
+                                if (dist <= maxDistanceMiles) {
+                                    val img = c.optJSONObject("images")?.optJSONObject("current")?.optString("preview", "") ?: ""
+                                    val page = c.optJSONObject("urls")?.optString("detail", img) ?: img
+                                    if (img.isNotBlank()) {
+                                        results.add(
+                                            PublicCameraFeed(
+                                                id = "windy_${c.optString("webcamId", "$i")}",
+                                                title = c.optString("title", "Roadside Webcam"),
+                                                locationSubtitle = "${loc.optString("city", "Roadside")}, ${loc.optString("region", "")}",
+                                                sourceProvider = CameraFeedOption.WINDY_WEBCAMS,
+                                                latitude = cLat,
+                                                longitude = cLon,
+                                                distanceMiles = dist,
+                                                elevationFeet = (loc.optDouble("elevation", 100.0) * 3.28084).roundToInt(),
+                                                imageUrl = img,
+                                                streamPageUrl = page,
+                                                directionLabel = "Windy Live Webcam Feed"
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        results
+            .distinctBy { it.imageUrl }
+            .sortedBy { it.distanceMiles }
+    }
+
+    suspend fun fetchPublicCamerasAlongRoute(
+        waypoints: List<RouteWaypoint>,
+        maxDistanceMiles: Double = CyclingMath.CAMERA_PROXIMITY_LIMIT_MILES
+    ): List<PublicCameraFeed> = withContext(Dispatchers.IO) {
+        if (waypoints.isEmpty()) return@withContext emptyList()
+        val combined = mutableListOf<PublicCameraFeed>()
+        for (wp in waypoints) {
+            combined.addAll(fetchPublicCamerasNear(wp.latitude, wp.longitude, maxDistanceMiles))
+        }
+        combined
+            .groupBy { it.id }
+            .map { (_, group) -> group.minBy { it.distanceMiles } }
+            .sortedBy { it.distanceMiles }
+    }
+
+    suspend fun fetchElevationsFeet(coords: List<Pair<Double, Double>>): List<Int> = withContext(Dispatchers.IO) {
+        if (coords.isEmpty()) return@withContext emptyList()
+        try {
+            val results = MutableList(coords.size) { 0 }
+            val chunkSize = 50
+            for (start in coords.indices step chunkSize) {
+                val end = (start + chunkSize).coerceAtMost(coords.size)
+                val slice = coords.subList(start, end)
+                val lats = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.first) }
+                val lons = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.second) }
+                val url = "https://api.open-meteo.com/v1/elevation?latitude=$lats&longitude=$lons"
+                val root = JSONObject(httpGet(url))
+                val arr = root.optJSONArray("elevation")
+                if (arr != null) {
+                    for (i in 0 until min(arr.length(), slice.size)) {
+                        results[start + i] = (arr.optDouble(i, 0.0) * 3.28084).roundToInt()
+                    }
+                }
+            }
+            results
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun reverseGeocodeShortLabel(lat: Double, lon: Double, fallbackLabel: String): String = withContext(Dispatchers.IO) {
+        try {
+            val url = String.format(
+                Locale.US,
+                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.5f&lon=%.5f&zoom=16",
+                lat,
+                lon
+            )
+            val root = JSONObject(httpGet(url))
+            val addr = root.optJSONObject("address")
+            val road = addr?.optString("road", "")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("cycleway", "")?.takeIf { it.isNotBlank() }
+                ?: root.optString("name", "").takeIf { it.isNotBlank() }
+            val town = addr?.optString("town", "")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("city", "")?.takeIf { it.isNotBlank() }
+                ?: addr?.optString("village", "")?.takeIf { it.isNotBlank() }
+            when {
+                road != null && town != null -> "$road ($town)"
+                road != null -> road
+                town != null -> town
+                else -> fallbackLabel
+            }
+        } catch (_: Exception) {
+            fallbackLabel
+        }
+    }
+
     suspend fun fetchWeatherForLocation(
         lat: Double,
         lon: Double,
@@ -188,8 +344,8 @@ class VelocastRepository(private val prefs: AppPreferences) {
         val daysNeeded = ((hourOffset / 24) + 3).coerceIn(2, 16)
         val url = "https://api.open-meteo.com/v1/forecast" +
                 "?latitude=$lat&longitude=$lon" +
-                "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
-                "&hourly=temperature_2m,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index" +
+                "&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                "&hourly=temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index" +
                 "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
                 "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=$daysNeeded"
 
@@ -206,6 +362,8 @@ class VelocastRepository(private val prefs: AppPreferences) {
         val hourlyTimes = hourly?.optJSONArray("time")
         val hourlyTemps = hourly?.optJSONArray("temperature_2m")
         val hourlyPrecip = hourly?.optJSONArray("precipitation_probability")
+        val hourlyCodes = hourly?.optJSONArray("weather_code")
+        val hourlyIsDay = hourly?.optJSONArray("is_day")
         val hourlyWind = hourly?.optJSONArray("wind_speed_10m")
         val hourlyWindDir = hourly?.optJSONArray("wind_direction_10m")
         val hourlyGusts = hourly?.optJSONArray("wind_gusts_10m")
@@ -259,9 +417,17 @@ class VelocastRepository(private val prefs: AppPreferences) {
         val rawSunrise = daily?.optJSONArray("sunrise")?.optString(dayIndex, "2026-11-08T06:42") ?: "06:42"
         val rawSunset = daily?.optJSONArray("sunset")?.optString(dayIndex, "2026-11-08T17:05") ?: "17:05"
 
-        val weatherCode = current?.optInt("weather_code", 1) ?: 1
+        val weatherCode = if (hourOffset == 0 && current != null) {
+            current.optInt("weather_code", 1)
+        } else {
+            hourlyCodes?.optInt(targetIndex, 1) ?: 1
+        }
+        val isDaytime = if (hourOffset == 0 && current != null) {
+            current.optInt("is_day", 1) == 1
+        } else {
+            (hourlyIsDay?.optInt(targetIndex, 1) ?: 1) == 1
+        }
 
-        // 24-Hour Cycling Wind & Weather Timeline
         val hourlyList = mutableListOf<HourlyForecastPoint>()
         if (hourlyTimes != null) {
             val startIdx = targetIndex.coerceAtLeast(0)
@@ -305,6 +471,8 @@ class VelocastRepository(private val prefs: AppPreferences) {
             stationDistanceMiles = stationDist,
             elevationFeet = elevationFeet,
             providerUsed = providerLabel,
+            weatherCode = weatherCode,
+            isDaytime = isDaytime,
             hourly = hourlyList
         )
     }
@@ -477,18 +645,114 @@ class VelocastRepository(private val prefs: AppPreferences) {
         }
     }
 
+    suspend fun densifyMidpoints(
+        currentWaypoints: List<RouteWaypoint>,
+        geometry: List<Pair<Double, Double>>
+    ): List<RouteWaypoint> = withContext(Dispatchers.IO) {
+        if (currentWaypoints.size < 2 || currentWaypoints.size >= 20) return@withContext currentWaypoints
+        var maxToInsert = 20 - currentWaypoints.size
+
+        // Map each waypoint to its closest index along geometry (monotonically increasing)
+        val geomIndices = IntArray(currentWaypoints.size)
+        if (geometry.size >= 2) {
+            var searchStart = 0
+            for (i in currentWaypoints.indices) {
+                val wp = currentWaypoints[i]
+                if (i == 0) {
+                    geomIndices[i] = 0
+                } else if (i == currentWaypoints.lastIndex &&
+                    CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry.last().first, geometry.last().second) < 0.08
+                ) {
+                    geomIndices[i] = geometry.lastIndex
+                } else {
+                    var bestIdx = searchStart
+                    var bestDist = Double.MAX_VALUE
+                    for (j in searchStart until geometry.size) {
+                        val d = CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry[j].first, geometry[j].second)
+                        if (d < bestDist) {
+                            bestDist = d
+                            bestIdx = j
+                        }
+                    }
+                    geomIndices[i] = bestIdx
+                    searchStart = bestIdx
+                }
+            }
+        }
+
+        val expanded = mutableListOf<RouteWaypoint>()
+        for (i in 0 until currentWaypoints.lastIndex) {
+            val a = currentWaypoints[i]
+            val b = currentWaypoints[i + 1]
+            expanded.add(a)
+
+            if (maxToInsert > 0) {
+                val (midLat, midLon) = if (geometry.size >= 2 && geomIndices[i + 1] > geomIndices[i] + 1) {
+                    val sliceStart = geomIndices[i]
+                    val sliceEnd = geomIndices[i + 1]
+                    var segLen = 0.0
+                    for (k in (sliceStart + 1)..sliceEnd) {
+                        segLen += CyclingMath.haversineMiles(
+                            geometry[k - 1].first,
+                            geometry[k - 1].second,
+                            geometry[k].first,
+                            geometry[k].second
+                        )
+                    }
+                    val half = segLen * 0.5
+                    var acc = 0.0
+                    var chosen = geometry[(sliceStart + sliceEnd) / 2]
+                    for (k in (sliceStart + 1)..sliceEnd) {
+                        acc += CyclingMath.haversineMiles(
+                            geometry[k - 1].first,
+                            geometry[k - 1].second,
+                            geometry[k].first,
+                            geometry[k].second
+                        )
+                        if (acc >= half) {
+                            chosen = geometry[k]
+                            break
+                        }
+                    }
+                    chosen
+                } else {
+                    Pair((a.latitude + b.latitude) * 0.5, (a.longitude + b.longitude) * 0.5)
+                }
+
+                val fallback = String.format(Locale.US, "Midpoint %d-%d", i + 1, i + 2)
+                val label = reverseGeocodeShortLabel(midLat, midLon, fallback)
+                expanded.add(
+                    RouteWaypoint(
+                        index = 0,
+                        label = label,
+                        latitude = midLat,
+                        longitude = midLon
+                    )
+                )
+                maxToInsert--
+            }
+        }
+        expanded.add(currentWaypoints.last())
+        expanded.mapIndexed { idx, wp -> wp.copy(index = idx) }
+    }
+
     suspend fun calculateRouteForecast(
         rawPoints: List<RouteWaypoint>,
         avgSpeedMph: Double,
-        startHourOffset: Int
+        startHourOffset: Int,
+        fixedGeometry: List<Pair<Double, Double>>? = null
     ): PlannedRouteResult = withContext(Dispatchers.IO) {
         if (rawPoints.isEmpty()) {
-            return@withContext PlannedRouteResult(emptyList(), emptyList(), 0.0, 0)
+            return@withContext PlannedRouteResult(emptyList(), emptyList(), emptyList(), 0.0, 0)
         }
 
+        val hasFixedGeometry = fixedGeometry != null && fixedGeometry.size >= 2
         val geometry = mutableListOf<Pair<Double, Double>>()
         var totalRoadMiles = 0.0
-        if (rawPoints.size >= 2) {
+
+        if (hasFixedGeometry) {
+            geometry.addAll(fixedGeometry!!)
+        } else if (rawPoints.size >= 2) {
             try {
                 val coordsParam = rawPoints.joinToString(";") { "${it.longitude},${it.latitude}" }
                 val osrmUrl = "https://router.project-osrm.org/route/v1/bike/$coordsParam?overview=full&geometries=geojson"
@@ -513,17 +777,61 @@ class VelocastRepository(private val prefs: AppPreferences) {
             rawPoints.forEach { geometry.add(Pair(it.latitude, it.longitude)) }
         }
 
+        val geomCumMiles = DoubleArray(geometry.size)
+        for (i in 1 until geometry.size) {
+            val prev = geometry[i - 1]
+            val curr = geometry[i]
+            geomCumMiles[i] = geomCumMiles[i - 1] + CyclingMath.haversineMiles(
+                prev.first,
+                prev.second,
+                curr.first,
+                curr.second
+            )
+        }
+        val polyMiles = geomCumMiles.lastOrNull() ?: 0.0
+        if (totalRoadMiles <= 0.05) {
+            totalRoadMiles = polyMiles
+        }
+        val distScale = if (polyMiles > 0.05 && totalRoadMiles > 0.05) totalRoadMiles / polyMiles else 1.0
+
         val enrichedSteps = mutableListOf<RouteWaypoint>()
-        var cumulativeMiles = 0.0
+        var geomSearchStart = 0
         for (i in rawPoints.indices) {
             val pt = rawPoints[i]
-            if (i > 0) {
-                val prev = rawPoints[i - 1]
-                cumulativeMiles += CyclingMath.haversineMiles(prev.latitude, prev.longitude, pt.latitude, pt.longitude) * 1.18
+            val cumulativeMiles = if (i == 0) {
+                0.0
+            } else if (geometry.size >= 2) {
+                if (i == rawPoints.lastIndex &&
+                    CyclingMath.haversineMiles(pt.latitude, pt.longitude, geometry.last().first, geometry.last().second) < 0.08
+                ) {
+                    totalRoadMiles
+                } else {
+                    var bestIdx = geomSearchStart
+                    var bestDist = Double.MAX_VALUE
+                    for (j in geomSearchStart until geometry.size) {
+                        val g = geometry[j]
+                        val d = CyclingMath.haversineMiles(pt.latitude, pt.longitude, g.first, g.second)
+                        if (d < bestDist) {
+                            bestDist = d
+                            bestIdx = j
+                        }
+                    }
+                    geomSearchStart = bestIdx
+                    geomCumMiles[bestIdx] * distScale
+                }
+            } else {
+                val prev = enrichedSteps[i - 1]
+                prev.distanceFromStartMiles + CyclingMath.haversineMiles(prev.latitude, prev.longitude, pt.latitude, pt.longitude) * 1.18
             }
+
             val bearing = if (i < rawPoints.lastIndex) {
                 val next = rawPoints[i + 1]
-                CyclingMath.calculateBearing(pt.latitude, pt.longitude, next.latitude, next.longitude)
+                val b = CyclingMath.calculateBearing(pt.latitude, pt.longitude, next.latitude, next.longitude)
+                if (b == 0 && CyclingMath.haversineMiles(pt.latitude, pt.longitude, next.latitude, next.longitude) < 0.01 && i > 0) {
+                    CyclingMath.calculateBearing(rawPoints[i - 1].latitude, rawPoints[i - 1].longitude, pt.latitude, pt.longitude)
+                } else {
+                    b
+                }
             } else if (i > 0) {
                 val prev = rawPoints[i - 1]
                 CyclingMath.calculateBearing(prev.latitude, prev.longitude, pt.latitude, pt.longitude)
@@ -533,124 +841,117 @@ class VelocastRepository(private val prefs: AppPreferences) {
 
             val minutesFromStart = ((cumulativeMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
             val etaLabel = if (i == 0) "Start" else "+${minutesFromStart}m"
+            val isOverlap = i > 0 && (
+                    pt.overlapsStart ||
+                    CyclingMath.haversineMiles(rawPoints[0].latitude, rawPoints[0].longitude, pt.latitude, pt.longitude) <= 0.20
+                )
 
             enrichedSteps.add(
                 pt.copy(
                     index = i,
                     distanceFromStartMiles = cumulativeMiles,
                     etaLabel = etaLabel,
-                    bearingDeg = bearing
+                    bearingDeg = bearing,
+                    overlapsStart = isOverlap,
+                    hasNearbyCamera = hasCameraWithin5Miles(pt.latitude, pt.longitude)
                 )
             )
         }
 
-        if (totalRoadMiles <= 0.1) {
-            totalRoadMiles = cumulativeMiles
+        if (totalRoadMiles <= 0.05) {
+            totalRoadMiles = enrichedSteps.lastOrNull()?.distanceFromStartMiles ?: 0.0
         }
         val totalMinutes = ((totalRoadMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
 
-        val withWeather = coroutineScope {
-            enrichedSteps.map { wp ->
-                async {
-                    val wpMinutes = ((wp.distanceFromStartMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
-                    val wpHourOffset = startHourOffset + (wpMinutes / 60)
-                    val weather = fetchWeatherForLocation(wp.latitude, wp.longitude, wpHourOffset)
-                    val (impact, headwind, crosswind) = CyclingMath.analyzeWindOnSegment(
-                        riderBearingDeg = wp.bearingDeg,
-                        windFromDeg = weather.windDirectionDeg,
-                        windSpeedMph = weather.windSpeedMph
-                    )
-                    wp.copy(
-                        windImpact = impact,
-                        headwindComponentMph = headwind,
-                        crosswindComponentMph = crosswind,
-                        weather = weather
-                    )
-                }
-            }.awaitAll()
+        // Sample up to 36 points along geometry + exact waypoint elevations in parallel with weather
+        val profileSampleIndices = sampleGeometryIndices(geometry.size, maxSamples = 36)
+        val profileCoords = profileSampleIndices.map { geometry[it] }
+        val wpCoords = enrichedSteps.map { Pair(it.latitude, it.longitude) }
+
+        val (withWeatherRaw, batchElevations) = coroutineScope {
+            val weatherJob = async {
+                enrichedSteps.map { wp ->
+                    async {
+                        val wpMinutes = ((wp.distanceFromStartMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
+                        val wpHourOffset = startHourOffset + (wpMinutes / 60)
+                        val weather = fetchWeatherForLocation(wp.latitude, wp.longitude, wpHourOffset)
+                        val (impact, headwind, crosswind) = CyclingMath.analyzeWindOnSegment(
+                            riderBearingDeg = wp.bearingDeg,
+                            windFromDeg = weather.windDirectionDeg,
+                            windSpeedMph = weather.windSpeedMph
+                        )
+                        wp.copy(
+                            elevationFeet = if (wp.elevationFeet > 0) wp.elevationFeet else weather.elevationFeet,
+                            windImpact = impact,
+                            headwindComponentMph = headwind,
+                            crosswindComponentMph = crosswind,
+                            weather = weather
+                        )
+                    }
+                }.awaitAll()
+            }
+            val elevJob = async {
+                fetchElevationsFeet(wpCoords + profileCoords)
+            }
+            Pair(weatherJob.await(), elevJob.await())
+        }
+
+        val withElevations = withWeatherRaw.mapIndexed { idx, wp ->
+            val apiElev = batchElevations.getOrNull(idx) ?: 0
+            val finalElev = when {
+                apiElev > 0 -> apiElev
+                wp.elevationFeet > 0 -> wp.elevationFeet
+                else -> wp.weather?.elevationFeet ?: 0
+            }
+            wp.copy(elevationFeet = finalElev)
+        }
+
+        val startWp = withElevations.firstOrNull()
+        val units = prefs.unitPreferences
+        val withOverlapNotes = withElevations.mapIndexed { idx, wp ->
+            if (idx > 0 && wp.overlapsStart && startWp != null) {
+                wp.copy(overlapShiftSummary = CyclingMath.describeOverlapShift(startWp, wp, units))
+            } else {
+                wp.copy(overlapShiftSummary = null)
+            }
+        }
+
+        val elevationProfile = if (batchElevations.size >= wpCoords.size + profileCoords.size && profileSampleIndices.size >= 2) {
+            profileSampleIndices.mapIndexed { sIdx, gIdx ->
+                ElevationSample(
+                    distanceMiles = geomCumMiles[gIdx] * distScale,
+                    elevationFeet = batchElevations[wpCoords.size + sIdx]
+                )
+            }
+        } else {
+            withOverlapNotes.map { wp ->
+                ElevationSample(
+                    distanceMiles = wp.distanceFromStartMiles,
+                    elevationFeet = wp.elevationFeet
+                )
+            }
         }
 
         PlannedRouteResult(
-            waypoints = withWeather,
+            waypoints = withOverlapNotes,
             geometry = geometry,
+            elevationProfile = elevationProfile,
             totalDistanceMiles = totalRoadMiles,
             estimatedMinutes = totalMinutes
         )
     }
 
-    suspend fun fetchPublicCamerasNear(lat: Double, lon: Double): List<PublicCameraFeed> = withContext(Dispatchers.IO) {
-        val selectedSource = prefs.cameraFeedOption
-        val results = mutableListOf<PublicCameraFeed>()
-
-        // 1. Add distance-calculated verified live highway/cycling cameras
-        val withDistances = verifiedLiveCameras.map { cam ->
-            cam.copy(
-                distanceMiles = CyclingMath.haversineMiles(lat, lon, cam.latitude, cam.longitude)
-            )
-        }.sortedBy { it.distanceMiles }
-
-        // If within 60 miles of California Bay Area cameras, include the closest verified live CCTV feeds
-        val nearbyVerified = withDistances.filter { it.distanceMiles <= 65.0 }
-        results.addAll(nearbyVerified)
-
-        // 2. Also query Wikimedia Geosearch API for coordinate-specific local roadway/horizon feeds
-        try {
-            val wikiUrl = String.format(
-                Locale.US,
-                "https://commons.wikimedia.org/w/api.php?action=query&generator=geosearch&ggsprimary=all&ggsnamespace=6&ggsradius=10000&ggscoord=%.4f|%.4f&ggslimit=6&prop=imageinfo|coordinates&iiprop=url&iiurlwidth=800&format=json",
-                lat,
-                lon
-            )
-            val root = JSONObject(httpGet(wikiUrl))
-            val pages = root.optJSONObject("query")?.optJSONObject("pages")
-            if (pages != null) {
-                val keys = pages.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val p = pages.getJSONObject(key)
-                    val rawTitle = p.optString("title", "").removePrefix("File:").substringBeforeLast(".")
-                    val ii = p.optJSONArray("imageinfo")?.optJSONObject(0)
-                    val coords = p.optJSONArray("coordinates")?.optJSONObject(0)
-                    val thumbUrl = ii?.optString("thumburl", "") ?: ""
-                    val descUrl = ii?.optString("descriptionurl", "") ?: ""
-                    if (thumbUrl.isNotBlank() && coords != null) {
-                        val cLat = coords.optDouble("lat", lat)
-                        val cLon = coords.optDouble("lon", lon)
-                        val dist = CyclingMath.haversineMiles(lat, lon, cLat, cLon)
-                        results.add(
-                            PublicCameraFeed(
-                                id = "geo_cam_$key",
-                                title = rawTitle.take(48),
-                                locationSubtitle = String.format(Locale.US, "Sector (%.3f, %.3f), USA", cLat, cLon),
-                                sourceProvider = selectedSource,
-                                latitude = cLat,
-                                longitude = cLon,
-                                distanceMiles = dist,
-                                elevationFeet = 350,
-                                imageUrl = thumbUrl,
-                                streamPageUrl = descUrl.ifBlank { thumbUrl },
-                                hlsStreamUrl = "",
-                                directionLabel = "Local Cycling Horizon & Surface View",
-                                roadConditionNote = "Direct Geotagged Road & Sky Feed"
-                            )
-                        )
-                    }
-                }
+    private fun sampleGeometryIndices(size: Int, maxSamples: Int): List<Int> {
+        if (size <= 0) return emptyList()
+        if (size <= maxSamples) return (0 until size).toList()
+        val out = mutableListOf<Int>()
+        for (i in 0 until maxSamples) {
+            val idx = ((i.toDouble() / (maxSamples - 1)) * (size - 1)).roundToInt().coerceIn(0, size - 1)
+            if (out.isEmpty() || out.last() != idx) {
+                out.add(idx)
             }
-        } catch (_: Exception) {
         }
-
-        if (results.isEmpty()) {
-            withDistances.take(5)
-        } else {
-            results
-                .distinctBy { it.imageUrl }
-                .sortedWith(
-                    compareBy<PublicCameraFeed> { if (it.hlsStreamUrl.isNotBlank()) 0 else 1 }
-                        .thenBy { it.distanceMiles }
-                )
-                .take(6)
-        }
+        return out
     }
 
     private fun generateFallbackWeather(
@@ -699,6 +1000,8 @@ class VelocastRepository(private val prefs: AppPreferences) {
             stationDistanceMiles = stationDist,
             elevationFeet = 450,
             providerUsed = providerLabel,
+            weatherCode = 2,
+            isDaytime = curHr in 6..18,
             hourly = hourly
         )
     }
