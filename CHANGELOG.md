@@ -2,6 +2,15 @@
 
 All notable changes to **Velocast** are documented in this file.
 
+## [android-v1.0.2-RC2] - 2026-12-29
+
+### Added & Improved
+- **Saved Routes Startup & Simplified Top-Bar Navigation:** Removed the bottom navigation bar. Velocast now opens directly to **Saved Routes** with a pinned bottom **Plan a Ride** button, a single icon-only **Display Mode** switcher in the top bar, and a **Gear** icon right beside it to open **Options**.
+- **40-Waypoint Route Limit & Map Recenter Control:** Doubled maximum route capacity from 20 to **40 waypoints** across manual planning, midpoints, GPX imports, and Strava imports, and added a **Recenter Route** crosshair button above `+` / `-` on the map to snap back to route bounds when zoomed or panned away.
+- **Edit Mode Controls, Summary Delete, and Tile Actions:** Updated Saved Route cards to display **View Summary**, **Edit**, and **Delete** buttons (allowing deletion of any route, including the demo loop), added a **Delete** button inside **View Summary**, added a **Cancel** button when editing an existing route, restricted GPX/Strava import to new routes, and moved **Add Midpoints** exclusively into planning and editing modes.
+- **Batched Forecast & Loop-Safe Elevation Graph Re-rendering:** Batched Open-Meteo elevation (`chunkSize = 100`) and multi-point forecast requests to eliminate HTTP 429 rate-limit drops, added loop-safe local distance-window matching for overlapping GPX routes, highlighted **Elevation Gain** and **Loss** in both **Route Forecast Summary** and the chart header, and forced fresh recalculation and elevation graph re-rendering whenever a route is saved fresh or updated from an edit.
+- **Refreshed App Icons & Typography Polish:** Updated adaptive and legacy launcher icons (`ic_app_gold` without the Beta overlay) and standardized Oxford commas across UI copy, demo titles, chart headers, and documentation.
+
 ## [android-v1.0.2-Beta] - 2026-12-28
 
 ### Added & Improved

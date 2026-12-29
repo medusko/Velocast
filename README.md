@@ -11,28 +11,27 @@
 
 ## Screenshots
 
-| Plan a Ride • Blank Start (Dark Obsidian) | Full Ride Summary • Blue Route (Dark Obsidian) | Temp, Wind, and Elevation Graph (OLED Pure Black) |
+| Saved Routes • Startup Home (Warm Linen) | Full Ride Summary • Blue Route (Warm Linen) | Edit Route • 40 Pts & Recenter (Warm Linen) |
 | :---: | :---: | :---: |
-| <img src="store_assets/screenshots/plan_blank_dark.png" alt="Blank Plan a Ride map with bottom-right zoom controls and compact floating dock in Dark Obsidian mode" width="240" /> | <img src="store_assets/screenshots/ride_summary_map_dark.png" alt="Full Ride Summary for Woodside, Old La Honda, and Kings Mountain loop with blue route polyline" width="240" /> | <img src="store_assets/screenshots/ride_graph_oled.png" alt="Temperature over distance graph colored by wind impact with superimposed elevation profile in OLED Pure Black mode" width="240" /> |
+| <img src="store_assets/screenshots/saved_routes_home.png" alt="Saved Routes startup screen with bottom Plan a Ride button, View Summary, Edit, and Delete actions, and top-bar Display and Options icons" width="240" /> | <img src="store_assets/screenshots/ride_summary_view.png" alt="Full Ride Summary with Edit Route and Delete buttons, Elevation Gain and Loss, and blue route map" width="240" /> | <img src="store_assets/screenshots/edit_route_recenter.png" alt="Edit Route mode with Cancel button, 40-waypoint capacity, and bottom-right Recenter crosshair above zoom buttons" width="240" /> |
 
-| Plan a Ride • Sunny Sky (Feels Like Mode) | Compact Options • Night Sky (Feels Like Mode) | Compact Expandable Options (Dark Obsidian) |
+| Temp, Wind, and Elevation Graph (OLED Pure Black) | Plan a Ride • Sunny Sky (Feels Like Mode) | Compact Expandable Options (Dark Obsidian) |
 | :---: | :---: | :---: |
-| <img src="store_assets/screenshots/plan_feels_like_sunny.png" alt="Plan a Ride in Hallstat-style Feels Like warm sunny sky mode" width="240" /> | <img src="store_assets/screenshots/options_feels_like_night.png" alt="Compact expandable Options sections in Feels Like night sky mode" width="240" /> | <img src="store_assets/screenshots/options_compact_dark.png" alt="Compact expandable Options sections in Dark Obsidian mode" width="240" /> |
+| <img src="store_assets/screenshots/ride_graph_oled.png" alt="Temperature over distance graph colored by wind impact with superimposed elevation profile in OLED Pure Black mode" width="240" /> | <img src="store_assets/screenshots/plan_feels_like_sunny.png" alt="Plan a Ride in Hallstat-style Feels Like warm sunny sky mode" width="240" /> | <img src="store_assets/screenshots/options_compact_dark.png" alt="Compact expandable Options sections in Dark Obsidian mode" width="240" /> |
 
-## Features (v1.0.2-Beta)
+## Features (v1.0.2-RC2)
 
-1. **Streamlined 3-Tab Layout & Compact Floating Dock:**
-   - Opens directly on a clean, blank **Plan a Ride** map centered on your live first-boot GPS location, paired with **Saved Rides** and compact expandable **Options** inside a low-profile floating bottom capsule.
-2. **Plan a Ride (Draggable Points, Loop Completion, and Route Cast):**
-   - Tap to add up to **20 route waypoints**, **drag and drop** any marker on the map, use bottom-right **`+` / `-` zoom controls** and a clean **`(i)` tips button**, or import **GPX** and **Strava** routes.
+1. **Saved Routes Home & Streamlined Top-Bar Navigation:**
+   - Opens directly on **Saved Routes** (including the **Woodside, Old La Honda, and Kings Mtn Loop** demo ride) with **View Summary**, **Edit**, and **Delete** controls on every card, a pinned bottom **Plan a Ride** button, and no bottom tab bar.
+   - Top bar features quick Refresh, Info, a single icon-only **Display Mode** switcher, and a **Gear** icon for **Options**.
+2. **Plan & Edit a Ride (Up to 40 Waypoints, Loop Completion, and Recenter):**
+   - Tap to add up to **40 route waypoints**, **drag and drop** any marker on the map, use bottom-right **Recenter**, **`+`**, and **`-`** map controls alongside a bottom-left **`(i)` tips button**, or import **GPX** and **Strava** routes when starting a new ride.
    - Tap Point 1 to set it as your finish point, or drag a point onto Point 1 for a **Complete the Loop** (`Yes` / `No`) prompt that tracks overlapping return-pass wind and temperature shifts and asks before extending a completed loop.
-   - Keeps map cameras off by default (`Cams: OFF`) while planning, disables camera buttons whenever no live camera exists within **5 miles**, and renders routes in high-contrast **cycling blue** so route lines never resemble amber crosswinds.
-   - Tap **Add Midpoints / Find Points In Between** to sample intermediate road points and refresh arrival-time wind, temperature, and elevation telemetry.
-3. **Full Ride Summary & Temperature / Wind / Elevation Graph (Saved Rides):**
-   - Includes a default **Woodside Rd & Cañada Rd -> Old La Honda -> Kings Mountain Rd** demo loop.
-   - Saving a ride (with an **Update Current** vs. **Create New Version** prompt when editing an existing route) opens the read-only **Full Ride Summary** with an **Edit Route** button, blue route map, ascent/descent summary directly beneath the distance/duration line, and an interactive **Temperature over Distance** graph colored by wind direction/impact with **superimposed terrain elevation** in the background.
-4. **4 Display Modes (`Dark Obsidian`, `OLED Pure Black`, `Warm Linen`, `Feels Like`):**
-   - Switch anytime from the top bar or Options between **Dark Obsidian**, true `#000000` **OLED Pure Black**, daylight **Warm Linen**, and **Feels Like** blurred live-weather sky atmospheres matching [Hallstat](https://github.com/medusko/Hallstat).
+   - Keeps map cameras off by default (`Cams: OFF`) while planning, disables camera buttons whenever no live camera exists within **5 miles**, renders routes in high-contrast **cycling blue**, and offers **Add Midpoints** while planning or editing (plus a **Cancel** button to exit edits without saving).
+3. **Full Ride Summary & Temperature, Wind, and Elevation Graph:**
+   - Saving a ride (with an **Update Current** vs. **Create New Version** prompt when editing an existing route) recalculates and freshly re-renders the read-only **Full Ride Summary** with **Edit Route** and **Delete** buttons, **Elevation Gain** and **Loss** directly beneath the distance/duration line, and an interactive **Temperature over Distance** graph colored by wind direction/impact with **superimposed terrain elevation** in the background.
+4. **4 Display Modes (`Dark Obsidian`, `OLED Pure Black`, `Warm Linen`, and `Feels Like`):**
+   - Switch anytime from the top-bar icon or Options between **Dark Obsidian**, true `#000000` **OLED Pure Black**, daylight **Warm Linen**, and **Feels Like** blurred live-weather sky atmospheres matching [Hallstat](https://github.com/medusko/Hallstat).
 5. **Compact Expandable Options & Dual Measurement Units:**
    - All settings are organized into five collapsible accordion sections, including independent Imperial, Metric, or **Both** side-by-side units for Temperature (`°F` / `°C`), Wind & Speed (`mph` / `km/h`), Route Distance (`mi` / `km`), and Climb/Elevation (`ft` / `m`).
 

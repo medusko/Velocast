@@ -122,7 +122,7 @@ fun AboutVelocastDialog(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Image(
-                                    painter = painterResource(id = R.mipmap.ic_launcher),
+                                    painter = painterResource(id = R.drawable.ic_app_gold),
                                     contentDescription = "App Icon",
                                     modifier = Modifier
                                         .size(48.dp)
