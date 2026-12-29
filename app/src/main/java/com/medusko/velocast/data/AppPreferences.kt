@@ -123,11 +123,14 @@ class AppPreferences(context: Context) {
 
     fun loadSavedRides(): List<SavedRide> {
         val raw = prefs.getString("saved_rides_json_v3", null)
-        if (raw.isNullOrBlank()) {
+        val demoSeeded = prefs.getBoolean("demo_seeded_v3", false)
+        if (raw == null && !demoSeeded) {
             val defaults = defaultSavedRides()
             saveRides(defaults)
+            prefs.edit().putBoolean("demo_seeded_v3", true).apply()
             return defaults
         }
+        if (raw.isNullOrBlank()) return emptyList()
         return try {
             val arr = JSONArray(raw)
             val list = mutableListOf<SavedRide>()
@@ -191,9 +194,9 @@ class AppPreferences(context: Context) {
                     )
                 )
             }
-            if (list.isEmpty()) defaultSavedRides() else list
+            list
         } catch (_: Exception) {
-            defaultSavedRides()
+            emptyList()
         }
     }
 

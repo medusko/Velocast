@@ -3,6 +3,7 @@ package com.medusko.velocast
 import com.medusko.velocast.data.GpxParser
 import com.medusko.velocast.data.PolylineCodec
 import com.medusko.velocast.data.TrackToRoute
+import com.medusko.velocast.model.CyclingMath
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -55,7 +56,7 @@ class RouteImportTest {
         }
         val route = TrackToRoute.build(track, "Bay Loop")
         assertEquals("Bay Loop", route.name)
-        assertTrue(route.waypoints.size in 2..20)
+        assertTrue(route.waypoints.size in 2..CyclingMath.MAX_WAYPOINTS)
         assertEquals(track.first().first, route.waypoints.first().latitude, 1e-6)
         assertEquals(track.first().second, route.waypoints.first().longitude, 1e-6)
         assertEquals(track.last().first, route.waypoints.last().latitude, 1e-6)

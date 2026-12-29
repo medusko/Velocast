@@ -271,7 +271,7 @@ fun AboutVelocastDialog(
                                 description = "Open-Meteo ($resSpan HRRR/ICON grids), NOAA / NWS physical observation stations, WeatherAPI.com, and OpenWeatherMap."
                             )
                             AboutFeatureItem(
-                                title = "20-Point Route Cast & Wind Vector Math",
+                                title = "40-Point Route Cast & Wind Vector Math",
                                 description = "Calculates rider bearing vs. wind direction at your estimated arrival time per waypoint to classify Headwind, Tailwind, or Crosswind."
                             )
                             AboutFeatureItem(

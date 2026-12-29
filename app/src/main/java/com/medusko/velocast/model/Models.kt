@@ -348,6 +348,7 @@ data class PublicCameraFeed(
 
 object CyclingMath {
 
+    const val MAX_WAYPOINTS = 40
     const val CAMERA_PROXIMITY_LIMIT_MILES = 5.0
 
     fun cardinalFromDegrees(deg: Int): String {
@@ -403,11 +404,18 @@ object CyclingMath {
         waypoints: List<RouteWaypoint>,
         elevationProfile: List<ElevationSample> = emptyList()
     ): AscentDescentSummary {
-        val samples = if (elevationProfile.size >= 2) {
+        val wpElevs = waypoints.map {
+            if (it.elevationFeet > 0) it.elevationFeet else (it.weather?.elevationFeet ?: 0)
+        }.filter { it > 0 }
+        val profileHasCorruptZeros = elevationProfile.isNotEmpty() &&
+            wpElevs.isNotEmpty() &&
+            elevationProfile.count { it.elevationFeet <= 0 } >= max(2, elevationProfile.size / 4) &&
+            (wpElevs.minOrNull() ?: 0) > 25
+
+        val samples = if (elevationProfile.size >= 2 && !profileHasCorruptZeros && elevationProfile.any { it.elevationFeet > 0 }) {
             elevationProfile.map { it.elevationFeet }
         } else {
-            waypoints.map { if (it.elevationFeet > 0) it.elevationFeet else (it.weather?.elevationFeet ?: 0) }
-                .filter { it > 0 }
+            wpElevs
         }
         if (samples.isEmpty()) {
             return AscentDescentSummary(0, 0, 0, 0)
@@ -435,13 +443,13 @@ object CyclingMath {
         val down = formatElevation(summary.totalDescentFeet, units)
         val peak = formatElevation(summary.maxElevationFeet, units)
         val terrainProfile = when {
-            summary.totalAscentFeet >= 1500 && summary.totalDescentFeet >= 1200 -> "Major climb & fast descent"
-            summary.totalAscentFeet >= 1200 -> "Sustained mountain climb"
-            summary.totalDescentFeet >= 1200 -> "Extended downhill run"
+            summary.totalAscentFeet >= 1500 && summary.totalDescentFeet >= 1200 -> "Major climb & descent"
+            summary.totalAscentFeet >= 1200 -> "Sustained climb"
+            summary.totalDescentFeet >= 1200 -> "Extended descent"
             summary.totalAscentFeet >= 450 -> "Rolling hills"
-            else -> "Flat / gentle grade"
+            else -> "Flat / gentle"
         }
-        return "Ascent +$up • Descent -$down • Peak $peak ($terrainProfile)"
+        return "Elevation Gain +$up • Loss -$down • Peak $peak ($terrainProfile)"
     }
 
     fun describeOverlapShift(

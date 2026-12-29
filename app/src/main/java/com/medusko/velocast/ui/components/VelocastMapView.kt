@@ -408,7 +408,7 @@ fun VelocastMapView(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = if (isEditable) "${waypoints.size}/20 pts" else "${waypoints.size} pts",
+                        text = if (isEditable) "${waypoints.size}/${CyclingMath.MAX_WAYPOINTS} pts" else "${waypoints.size} pts",
                         color = Color.White,
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
@@ -480,7 +480,7 @@ fun VelocastMapView(
                             ) {
                                 Text(
                                     text = if (isEditable) {
-                                        "Tap map to add up to 20 bike points. Drag any point to move it, or drop a point onto Point 1 to complete a loop. Tap Point 1 to set it as your finish."
+                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Drag any point to move it, or drop a point onto Point 1 to complete a loop. Tap Point 1 to set it as your finish."
                                     } else {
                                         "Read-only ride map. Tap any point marker for arrival wind and temperature, use +/- to zoom, or tap Edit Route to modify waypoints."
                                     },
@@ -585,7 +585,7 @@ fun VelocastMapView(
                     }
                     val canCompleteLoopFromFirst = isEditable &&
                             wp.index == 0 &&
-                            waypoints.size in 2..19 &&
+                            waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS &&
                             CyclingMath.haversineMiles(
                                 waypoints.first().latitude,
                                 waypoints.first().longitude,

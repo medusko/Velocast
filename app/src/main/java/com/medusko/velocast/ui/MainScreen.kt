@@ -454,6 +454,7 @@ fun MainScreen(
                         },
                         onRemoveWaypointAt = viewModel::removeWaypointAt,
                         onClearWaypoints = viewModel::clearAllWaypoints,
+                        onCancelEdit = viewModel::cancelEditingRide,
                         onReverseWaypoints = viewModel::reverseWaypoints,
                         onDensifyMidpoints = viewModel::densifyPlannedRouteMidpoints,
                         onToggleMapCameras = viewModel::toggleShowCamerasOnMap,
@@ -800,6 +801,7 @@ private fun PlanARideTab(
     onPickGpsWaypoint: () -> Unit,
     onRemoveWaypointAt: (Int) -> Unit,
     onClearWaypoints: () -> Unit,
+    onCancelEdit: () -> Unit,
     onReverseWaypoints: () -> Unit,
     onDensifyMidpoints: () -> Unit,
     onToggleMapCameras: () -> Unit,
@@ -836,20 +838,20 @@ private fun PlanARideTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
-        // Optional subtle banner when editing an existing saved ride
+        // Optional banner when editing an existing saved ride (Cancel exits without saving)
         if (editingRideName != null) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = "Editing: $editingRideName",
@@ -860,16 +862,27 @@ private fun PlanARideTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "New Blank Map",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onClearWaypoints() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        OutlinedButton(
+                            onClick = onCancelEdit,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp),
+                            border = BorderStroke(1.dp, HeadwindRed.copy(alpha = 0.7f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = null,
+                                tint = HeadwindRed,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Cancel",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = HeadwindRed
+                            )
+                        }
                     }
                 }
             }
@@ -933,9 +946,9 @@ private fun PlanARideTab(
                     ) {
                         Text(
                             text = if (isLoopCompleted) {
-                                "ROUTE WAYPOINTS (${waypoints.size}/20 • LOOP COMPLETE)"
+                                "ROUTE WAYPOINTS (${waypoints.size}/${CyclingMath.MAX_WAYPOINTS} • LOOP COMPLETE)"
                             } else {
-                                "ROUTE WAYPOINTS (${waypoints.size}/20 POINTS)"
+                                "ROUTE WAYPOINTS (${waypoints.size}/${CyclingMath.MAX_WAYPOINTS} POINTS)"
                             },
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Black,
@@ -964,13 +977,13 @@ private fun PlanARideTab(
                                 addressQuery = it
                                 onSearchWaypoint(it)
                             },
-                            enabled = waypoints.size < 20,
+                            enabled = waypoints.size < CyclingMath.MAX_WAYPOINTS,
                             placeholder = if (waypoints.isEmpty()) {
                                 "Tap map or search start address..."
-                            } else if (waypoints.size < 20) {
+                            } else if (waypoints.size < CyclingMath.MAX_WAYPOINTS) {
                                 "Add point ${waypoints.size + 1} by address or tap map..."
                             } else {
-                                "Maximum 20 route points reached"
+                                "Maximum ${CyclingMath.MAX_WAYPOINTS} route points reached"
                             },
                             onClear = {
                                 addressQuery = ""
@@ -982,7 +995,7 @@ private fun PlanARideTab(
                         Surface(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clickable(enabled = waypoints.size < 20) { onPickGpsWaypoint() },
+                                .clickable(enabled = waypoints.size < CyclingMath.MAX_WAYPOINTS) { onPickGpsWaypoint() },
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
@@ -1185,39 +1198,53 @@ private fun PlanARideTab(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Find Points In Between (2f) + Import Route (GPX / Strava)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (waypoints.size in 2..19) {
-                            OutlinedButton(
-                                onClick = onDensifyMidpoints,
-                                enabled = !isDensifying && !isCalculating,
-                                modifier = Modifier.weight(1.05f),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp)
-                            ) {
-                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Add Midpoints", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = { showImportSourceDialog = true },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp)
+                    // Find Points In Between (when planning or editing) + Import Route (ONLY when starting a new ride)
+                    val canImportRoute = editingRideName == null
+                    val canAddMidpoints = waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS
+                    if (canAddMidpoints || canImportRoute) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                if (waypoints.size in 2..19) "Import GPX/Strava" else "Import Route (GPX / Strava)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                            if (canAddMidpoints) {
+                                OutlinedButton(
+                                    onClick = onDensifyMidpoints,
+                                    enabled = !isDensifying && !isCalculating,
+                                    modifier = Modifier.weight(1.05f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp)
+                                ) {
+                                    if (isDensifying) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Add Midpoints", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+
+                            if (canImportRoute) {
+                                OutlinedButton(
+                                    onClick = { showImportSourceDialog = true },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp)
+                                ) {
+                                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        if (canAddMidpoints) "Import GPX/Strava" else "Import Route (GPX / Strava)",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1678,16 +1705,20 @@ private fun RouteForecastSummaryCard(
                 )
             }
 
-            // 2b.i.3.a.i: Ascent / Descent summary interjected directly below the mile / minute line!
-            if (ascentDescent.maxElevationFeet > 0) {
-                Text(
-                    text = CyclingMath.formatAscentDescentLine(ascentDescent, units),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 15.sp
-                )
+            // Elevation Gain & Loss interjected directly below the mile / minute line
+            val elevLine = if (ascentDescent.maxElevationFeet > 0) {
+                CyclingMath.formatAscentDescentLine(ascentDescent, units)
+            } else {
+                "Elevation Gain -- • Loss --"
             }
+            Text(
+                text = elevLine,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (ascentDescent.maxElevationFeet > 0) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 15.sp
+            )
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1804,6 +1835,44 @@ private fun SavedRidesTab(
             }
         }
 
+        if (savedRides.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Route,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No Saved Rides Yet",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Build a route on Plan a Ride or import a GPX / Strava route to see it here.",
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         items(savedRides, key = { it.id }) { ride ->
             val temps = ride.waypoints.mapNotNull { it.weather?.temperatureF }
             val minTemp = temps.minOrNull() ?: 56.0
@@ -1815,7 +1884,6 @@ private fun SavedRidesTab(
             val ascentDescent = remember(ride) {
                 CyclingMath.computeAscentDescent(ride.waypoints, ride.elevationProfile)
             }
-            val hasCameraWithin5Mi = ride.waypoints.any { it.hasNearbyCamera }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1995,34 +2063,26 @@ private fun SavedRidesTab(
                         }
 
                         OutlinedButton(
-                            onClick = { onOpenCamerasForRide(ride) },
-                            enabled = hasCameraWithin5Mi,
+                            onClick = { ridePendingDelete = ride },
                             modifier = Modifier.weight(0.95f),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            border = BorderStroke(1.dp, HeadwindRed.copy(alpha = 0.65f))
                         ) {
-                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = HeadwindRed,
+                                modifier = Modifier.size(14.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                if (hasCameraWithin5Mi) "Cams" else "No Cam",
-                                fontSize = 11.sp,
+                                text = "Delete",
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                color = HeadwindRed,
                                 maxLines = 1
                             )
-                        }
-
-                        if (savedRides.size > 1) {
-                            IconButton(
-                                onClick = { ridePendingDelete = ride },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete Ride",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -2185,56 +2245,26 @@ private fun FullSavedRideSummaryView(
             )
         }
 
-        // Ride Summary Actions: Find Points In Between (2f) + Route Cameras (<5 mi check, 2c)
+        // Ride Summary Action: Route Cameras (<5 mi check); Add Midpoints moved exclusively to Edit/Plan mode
         item {
-            Row(
+            OutlinedButton(
+                onClick = {
+                    showMapCameras = true
+                    onOpenRouteCameras()
+                },
+                enabled = hasAnyCameraWithin5Mi,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onDensifyMidpoints,
-                    enabled = ride.waypoints.size in 2..19 && !isDensifying,
-                    modifier = Modifier.weight(1.2f),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    if (isDensifying) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
-                    }
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (ride.waypoints.size >= 20) "Max 20 Points" else "Find Points In Between",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        showMapCameras = true
-                        onOpenRouteCameras()
-                    },
-                    enabled = hasAnyCameraWithin5Mi,
-                    modifier = Modifier.weight(0.95f),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (hasAnyCameraWithin5Mi) "Route Cams" else "No Cams <5mi",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
+                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (hasAnyCameraWithin5Mi) "Route Cams (<5 mi)" else "No Cams Within 5 Miles",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
 

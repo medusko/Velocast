@@ -49,9 +49,21 @@ class CyclingMathTest {
         assertEquals(2018, summary.maxElevationFeet)
 
         val line = CyclingMath.formatAscentDescentLine(summary, UnitPreferences())
-        assertTrue(line.contains("Ascent +"))
-        assertTrue(line.contains("Descent -"))
+        assertTrue(line.contains("Gain +"))
+        assertTrue(line.contains("Loss -"))
         assertTrue(line.contains("Peak 2018 ft"))
+
+        // Corrupt zero-filled elevation profile should fall back to valid waypoint elevations
+        val corruptProfile = List(10) { ElevationSample(it.toDouble(), if (it < 8) 0 else 1381) }
+        val wps = listOf(
+            RouteWaypoint(0, "Start", 37.429, -122.255, 0.0, elevationFeet = 377),
+            RouteWaypoint(1, "Summit", 37.372, -122.253, 6.9, elevationFeet = 1778),
+            RouteWaypoint(2, "Finish", 37.429, -122.255, 18.6, elevationFeet = 377)
+        )
+        val recovered = CyclingMath.computeAscentDescent(wps, corruptProfile)
+        assertTrue(recovered.totalAscentFeet >= 1300)
+        assertTrue(recovered.totalDescentFeet >= 1300)
+        assertEquals(1778, recovered.maxElevationFeet)
     }
 
     @Test

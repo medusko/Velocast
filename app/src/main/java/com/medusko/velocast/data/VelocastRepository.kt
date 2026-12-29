@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -251,29 +252,47 @@ class VelocastRepository(private val prefs: AppPreferences) {
             .sortedBy { it.distanceMiles }
     }
 
-    suspend fun fetchElevationsFeet(coords: List<Pair<Double, Double>>): List<Int> = withContext(Dispatchers.IO) {
+    suspend fun fetchElevationsFeet(coords: List<Pair<Double, Double>>): List<Int?> = withContext(Dispatchers.IO) {
         if (coords.isEmpty()) return@withContext emptyList()
-        try {
-            val results = MutableList(coords.size) { 0 }
-            val chunkSize = 50
-            for (start in coords.indices step chunkSize) {
-                val end = (start + chunkSize).coerceAtMost(coords.size)
-                val slice = coords.subList(start, end)
-                val lats = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.first) }
-                val lons = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.second) }
-                val url = "https://api.open-meteo.com/v1/elevation?latitude=$lats&longitude=$lons"
-                val root = JSONObject(httpGet(url))
-                val arr = root.optJSONArray("elevation")
-                if (arr != null) {
-                    for (i in 0 until min(arr.length(), slice.size)) {
-                        results[start + i] = (arr.optDouble(i, 0.0) * 3.28084).roundToInt()
+        val results = MutableList<Int?>(coords.size) { null }
+        val chunkSize = 100
+        for (start in coords.indices step chunkSize) {
+            val end = (start + chunkSize).coerceAtMost(coords.size)
+            val slice = coords.subList(start, end)
+            val lats = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.first) }
+            val lons = slice.joinToString(",") { String.format(Locale.US, "%.5f", it.second) }
+            val url = "https://api.open-meteo.com/v1/elevation?latitude=$lats&longitude=$lons"
+            var success = false
+            for (attempt in 0..1) {
+                try {
+                    val root = JSONObject(httpGetOrThrow(url))
+                    val arr = root.optJSONArray("elevation")
+                    if (arr != null) {
+                        for (i in 0 until min(arr.length(), slice.size)) {
+                            if (!arr.isNull(i)) {
+                                val meters = arr.optDouble(i, Double.NaN)
+                                if (!meters.isNaN()) {
+                                    results[start + i] = (meters * 3.28084).roundToInt()
+                                }
+                            }
+                        }
+                        success = true
+                        break
+                    }
+                } catch (_: Exception) {
+                    if (attempt == 0) {
+                        try {
+                            Thread.sleep(350)
+                        } catch (_: InterruptedException) {
+                        }
                     }
                 }
             }
-            results
-        } catch (_: Exception) {
-            emptyList()
+            if (!success) {
+                break
+            }
         }
+        results
     }
 
     suspend fun reverseGeocodeShortLabel(lat: Double, lon: Double, fallbackLabel: String): String = withContext(Dispatchers.IO) {
@@ -349,9 +368,85 @@ class VelocastRepository(private val prefs: AppPreferences) {
                 "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
                 "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=$daysNeeded"
 
-        val jsonStr = httpGet(url)
-        val root = JSONObject(jsonStr)
+        val root = JSONObject(httpGetOrThrow(url))
+        return parseOpenMeteoSnapshot(root, lat, lon, hourOffset, providerLabel)
+    }
 
+    /**
+     * Fetches Open-Meteo forecasts for all waypoints in one single batched HTTP request
+     * to avoid HTTP 429 rate-limiting on multi-point routes.
+     */
+    private fun fetchOpenMeteoBatch(
+        points: List<Triple<Double, Double, Int>>,
+        providerLabel: String
+    ): List<WeatherSnapshot?> {
+        if (points.isEmpty()) return emptyList()
+        if (points.size == 1) {
+            val (lat, lon, offset) = points[0]
+            return listOf(
+                try {
+                    fetchOpenMeteo(lat, lon, offset, providerLabel)
+                } catch (_: Exception) {
+                    null
+                }
+            )
+        }
+        if (points.size > 20) {
+            val out = mutableListOf<WeatherSnapshot?>()
+            for (chunk in points.chunked(20)) {
+                out.addAll(fetchOpenMeteoBatch(chunk, providerLabel))
+                try {
+                    Thread.sleep(200)
+                } catch (_: InterruptedException) {
+                }
+            }
+            return out
+        }
+        val maxOffset = points.maxOf { it.third }
+        val daysNeeded = ((maxOffset / 24) + 3).coerceIn(2, 16)
+        val lats = points.joinToString(",") { String.format(Locale.US, "%.5f", it.first) }
+        val lons = points.joinToString(",") { String.format(Locale.US, "%.5f", it.second) }
+        val url = "https://api.open-meteo.com/v1/forecast" +
+                "?latitude=$lats&longitude=$lons" +
+                "&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                "&hourly=temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index" +
+                "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max" +
+                "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=$daysNeeded"
+
+        for (attempt in 0..1) {
+            try {
+                val raw = httpGetOrThrow(url).trim()
+                val objects = if (raw.startsWith("[")) {
+                    val arr = JSONArray(raw)
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                } else {
+                    listOf(JSONObject(raw))
+                }
+                if (objects.size == points.size) {
+                    return objects.mapIndexed { idx, obj ->
+                        val (lat, lon, offset) = points[idx]
+                        parseOpenMeteoSnapshot(obj, lat, lon, offset, providerLabel)
+                    }
+                }
+            } catch (_: Exception) {
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(400)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            }
+        }
+        return List(points.size) { null }
+    }
+
+    private fun parseOpenMeteoSnapshot(
+        root: JSONObject,
+        lat: Double,
+        lon: Double,
+        hourOffset: Int,
+        providerLabel: String
+    ): WeatherSnapshot {
         val elevationMeters = root.optDouble("elevation", 100.0)
         val elevationFeet = (elevationMeters * 3.28084).roundToInt()
 
@@ -649,34 +744,38 @@ class VelocastRepository(private val prefs: AppPreferences) {
         currentWaypoints: List<RouteWaypoint>,
         geometry: List<Pair<Double, Double>>
     ): List<RouteWaypoint> = withContext(Dispatchers.IO) {
-        if (currentWaypoints.size < 2 || currentWaypoints.size >= 20) return@withContext currentWaypoints
-        var maxToInsert = 20 - currentWaypoints.size
+        if (currentWaypoints.size < 2 || currentWaypoints.size >= CyclingMath.MAX_WAYPOINTS) return@withContext currentWaypoints
+        var maxToInsert = CyclingMath.MAX_WAYPOINTS - currentWaypoints.size
 
-        // Map each waypoint to its closest index along geometry (monotonically increasing)
+        // Compute cumulative geometry miles for loop-safe local-window waypoint matching
+        val geomCumMiles = DoubleArray(geometry.size)
+        for (i in 1 until geometry.size) {
+            geomCumMiles[i] = geomCumMiles[i - 1] + CyclingMath.haversineMiles(
+                geometry[i - 1].first,
+                geometry[i - 1].second,
+                geometry[i].first,
+                geometry[i].second
+            )
+        }
+        val polyMiles = geomCumMiles.lastOrNull() ?: 0.0
+
         val geomIndices = IntArray(currentWaypoints.size)
         if (geometry.size >= 2) {
             var searchStart = 0
             for (i in currentWaypoints.indices) {
                 val wp = currentWaypoints[i]
-                if (i == 0) {
-                    geomIndices[i] = 0
-                } else if (i == currentWaypoints.lastIndex &&
-                    CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry.last().first, geometry.last().second) < 0.08
-                ) {
-                    geomIndices[i] = geometry.lastIndex
-                } else {
-                    var bestIdx = searchStart
-                    var bestDist = Double.MAX_VALUE
-                    for (j in searchStart until geometry.size) {
-                        val d = CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry[j].first, geometry[j].second)
-                        if (d < bestDist) {
-                            bestDist = d
-                            bestIdx = j
-                        }
-                    }
-                    geomIndices[i] = bestIdx
-                    searchStart = bestIdx
-                }
+                val idx = findGeometryIndexForWaypoint(
+                    wp = wp,
+                    index = i,
+                    totalWaypoints = currentWaypoints.size,
+                    geometry = geometry,
+                    geomCumMiles = geomCumMiles,
+                    totalScale = 1.0,
+                    totalRoadMiles = polyMiles,
+                    searchStart = searchStart
+                )
+                geomIndices[i] = idx
+                searchStart = idx
             }
         }
 
@@ -801,24 +900,20 @@ class VelocastRepository(private val prefs: AppPreferences) {
             val cumulativeMiles = if (i == 0) {
                 0.0
             } else if (geometry.size >= 2) {
-                if (i == rawPoints.lastIndex &&
-                    CyclingMath.haversineMiles(pt.latitude, pt.longitude, geometry.last().first, geometry.last().second) < 0.08
-                ) {
-                    totalRoadMiles
-                } else {
-                    var bestIdx = geomSearchStart
-                    var bestDist = Double.MAX_VALUE
-                    for (j in geomSearchStart until geometry.size) {
-                        val g = geometry[j]
-                        val d = CyclingMath.haversineMiles(pt.latitude, pt.longitude, g.first, g.second)
-                        if (d < bestDist) {
-                            bestDist = d
-                            bestIdx = j
-                        }
-                    }
-                    geomSearchStart = bestIdx
-                    geomCumMiles[bestIdx] * distScale
-                }
+                val bestIdx = findGeometryIndexForWaypoint(
+                    wp = pt,
+                    index = i,
+                    totalWaypoints = rawPoints.size,
+                    geometry = geometry,
+                    geomCumMiles = geomCumMiles,
+                    totalScale = distScale,
+                    totalRoadMiles = totalRoadMiles,
+                    searchStart = geomSearchStart
+                )
+                geomSearchStart = bestIdx
+                val matchedDist = geomCumMiles[bestIdx] * distScale
+                val prevDist = enrichedSteps.lastOrNull()?.distanceFromStartMiles ?: 0.0
+                max(prevDist, matchedDist)
             } else {
                 val prev = enrichedSteps[i - 1]
                 prev.distanceFromStartMiles + CyclingMath.haversineMiles(prev.latitude, prev.longitude, pt.latitude, pt.longitude) * 1.18
@@ -863,32 +958,44 @@ class VelocastRepository(private val prefs: AppPreferences) {
         }
         val totalMinutes = ((totalRoadMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
 
-        // Sample up to 36 points along geometry + exact waypoint elevations in parallel with weather
+        // Sample up to 36 points along geometry + exact waypoint elevations in 1 batched elevation call
+        // and 1 batched Open-Meteo forecast call (eliminates HTTP 429 rate-limit drops to 0 ft / 65°F)
         val profileSampleIndices = sampleGeometryIndices(geometry.size, maxSamples = 36)
         val profileCoords = profileSampleIndices.map { geometry[it] }
         val wpCoords = enrichedSteps.map { Pair(it.latitude, it.longitude) }
+        val wpWeatherRequests = enrichedSteps.map { wp ->
+            val wpMinutes = ((wp.distanceFromStartMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
+            val wpHourOffset = startHourOffset + (wpMinutes / 60)
+            Triple(wp.latitude, wp.longitude, wpHourOffset)
+        }
 
-        val (withWeatherRaw, batchElevations) = coroutineScope {
+        val (batchWeather, batchElevations) = coroutineScope {
             val weatherJob = async {
-                enrichedSteps.map { wp ->
-                    async {
-                        val wpMinutes = ((wp.distanceFromStartMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
-                        val wpHourOffset = startHourOffset + (wpMinutes / 60)
-                        val weather = fetchWeatherForLocation(wp.latitude, wp.longitude, wpHourOffset)
-                        val (impact, headwind, crosswind) = CyclingMath.analyzeWindOnSegment(
-                            riderBearingDeg = wp.bearingDeg,
-                            windFromDeg = weather.windDirectionDeg,
-                            windSpeedMph = weather.windSpeedMph
-                        )
-                        wp.copy(
-                            elevationFeet = if (wp.elevationFeet > 0) wp.elevationFeet else weather.elevationFeet,
-                            windImpact = impact,
-                            headwindComponentMph = headwind,
-                            crosswindComponentMph = crosswind,
-                            weather = weather
-                        )
-                    }
-                }.awaitAll()
+                val baseLabel = when (prefs.weatherApiOption) {
+                    WeatherApiOption.OPEN_METEO -> "Open-Meteo"
+                    WeatherApiOption.NOAA_NWS -> "NOAA / NWS Station API"
+                    WeatherApiOption.WEATHER_API -> "WeatherAPI"
+                    WeatherApiOption.OPEN_WEATHER_MAP -> "OpenWeatherMap"
+                }
+                val batch = fetchOpenMeteoBatch(wpWeatherRequests, baseLabel)
+                enrichedSteps.mapIndexed { idx, wp ->
+                    val reqOffset = wpWeatherRequests[idx].third
+                    val weather = batch.getOrNull(idx)
+                        ?: wp.weather
+                        ?: generateFallbackWeather(wp.latitude, wp.longitude, reqOffset, baseLabel)
+                    val (impact, headwind, crosswind) = CyclingMath.analyzeWindOnSegment(
+                        riderBearingDeg = wp.bearingDeg,
+                        windFromDeg = weather.windDirectionDeg,
+                        windSpeedMph = weather.windSpeedMph
+                    )
+                    wp.copy(
+                        elevationFeet = if (wp.elevationFeet > 0) wp.elevationFeet else weather.elevationFeet,
+                        windImpact = impact,
+                        headwindComponentMph = headwind,
+                        crosswindComponentMph = crosswind,
+                        weather = weather
+                    )
+                }
             }
             val elevJob = async {
                 fetchElevationsFeet(wpCoords + profileCoords)
@@ -896,10 +1003,10 @@ class VelocastRepository(private val prefs: AppPreferences) {
             Pair(weatherJob.await(), elevJob.await())
         }
 
-        val withElevations = withWeatherRaw.mapIndexed { idx, wp ->
-            val apiElev = batchElevations.getOrNull(idx) ?: 0
+        val withElevations = batchWeather.mapIndexed { idx, wp ->
+            val apiElev = batchElevations.getOrNull(idx)
             val finalElev = when {
-                apiElev > 0 -> apiElev
+                apiElev != null && apiElev >= 0 -> apiElev
                 wp.elevationFeet > 0 -> wp.elevationFeet
                 else -> wp.weather?.elevationFeet ?: 0
             }
@@ -916,13 +1023,24 @@ class VelocastRepository(private val prefs: AppPreferences) {
             }
         }
 
-        val elevationProfile = if (batchElevations.size >= wpCoords.size + profileCoords.size && profileSampleIndices.size >= 2) {
-            profileSampleIndices.mapIndexed { sIdx, gIdx ->
-                ElevationSample(
-                    distanceMiles = geomCumMiles[gIdx] * distScale,
-                    elevationFeet = batchElevations[wpCoords.size + sIdx]
-                )
+        val rawProfileSamples = if (batchElevations.size >= wpCoords.size + profileCoords.size && profileSampleIndices.size >= 2) {
+            profileSampleIndices.mapIndexedNotNull { sIdx, gIdx ->
+                val eFt = batchElevations[wpCoords.size + sIdx]
+                if (eFt != null && eFt >= 0) {
+                    ElevationSample(
+                        distanceMiles = geomCumMiles[gIdx] * distScale,
+                        elevationFeet = eFt
+                    )
+                } else {
+                    null
+                }
             }
+        } else {
+            emptyList()
+        }
+
+        val elevationProfile = if (rawProfileSamples.size >= max(2, profileSampleIndices.size / 2)) {
+            rawProfileSamples
         } else {
             withOverlapNotes.map { wp ->
                 ElevationSample(
@@ -939,6 +1057,82 @@ class VelocastRepository(private val prefs: AppPreferences) {
             totalDistanceMiles = totalRoadMiles,
             estimatedMinutes = totalMinutes
         )
+    }
+
+    /**
+     * Loop-safe geometry matching: prefers the local window around a waypoint's expected
+     * cumulative distance, and otherwise picks the earliest close pass so overlapping loops
+     * never teleport a waypoint from the outbound leg onto the return leg.
+     */
+    private fun findGeometryIndexForWaypoint(
+        wp: RouteWaypoint,
+        index: Int,
+        totalWaypoints: Int,
+        geometry: List<Pair<Double, Double>>,
+        geomCumMiles: DoubleArray,
+        totalScale: Double,
+        totalRoadMiles: Double,
+        searchStart: Int
+    ): Int {
+        if (geometry.size < 2) return 0
+        if (index == 0) return 0
+        if (index == totalWaypoints - 1 &&
+            CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry.last().first, geometry.last().second) < 0.15
+        ) {
+            return geometry.lastIndex
+        }
+
+        val startIdx = searchStart.coerceIn(0, geometry.lastIndex)
+
+        // 1. If the waypoint already carries a valid distance along the route, match near that distance first
+        if (wp.distanceFromStartMiles > 0.0 && totalRoadMiles > 0.5) {
+            val windowMargin = max(0.75, totalRoadMiles * 0.08)
+            var bestIdx = startIdx
+            var bestDist = Double.MAX_VALUE
+            var foundInWindow = false
+            for (j in startIdx until geometry.size) {
+                val gMiles = geomCumMiles[j] * totalScale
+                if (gMiles < wp.distanceFromStartMiles - windowMargin) continue
+                if (gMiles > wp.distanceFromStartMiles + windowMargin && foundInWindow) break
+                val d = CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry[j].first, geometry[j].second)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = j
+                    foundInWindow = true
+                }
+            }
+            if (foundInWindow && bestDist <= 0.35) {
+                return bestIdx
+            }
+        }
+
+        // 2. Otherwise pick the earliest close pass (< 0.12 mi) before falling back to global minimum
+        var firstHitIdx = -1
+        var firstHitBestDist = Double.MAX_VALUE
+        for (j in startIdx until geometry.size) {
+            val d = CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry[j].first, geometry[j].second)
+            if (d <= 0.12) {
+                if (firstHitIdx == -1 || d < firstHitBestDist) {
+                    firstHitBestDist = d
+                    firstHitIdx = j
+                }
+            } else if (firstHitIdx != -1) {
+                // Exited the earliest matching pass; return it so we don't jump ahead to a return leg
+                return firstHitIdx
+            }
+        }
+        if (firstHitIdx != -1) return firstHitIdx
+
+        var bestIdx = startIdx
+        var bestDist = Double.MAX_VALUE
+        for (j in startIdx until geometry.size) {
+            val d = CyclingMath.haversineMiles(wp.latitude, wp.longitude, geometry[j].first, geometry[j].second)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = j
+            }
+        }
+        return bestIdx
     }
 
     private fun sampleGeometryIndices(size: Int, maxSamples: Int): List<Int> {
@@ -1004,6 +1198,25 @@ class VelocastRepository(private val prefs: AppPreferences) {
             isDaytime = curHr in 6..18,
             hourly = hourly
         )
+    }
+
+    private fun httpGetOrThrow(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 9000
+            readTimeout = 9000
+            setRequestProperty("User-Agent", "VelocastCyclingWeather/1.0 (https://medusko.com; support@medusko.com)")
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code from $urlStr")
+            }
+            BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun httpGet(urlStr: String): String {

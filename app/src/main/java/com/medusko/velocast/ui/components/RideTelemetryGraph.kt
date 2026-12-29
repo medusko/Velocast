@@ -64,16 +64,26 @@ fun RideTelemetryGraph(
     ).coerceAtLeast(0.5)
 
     val elevSamples = remember(waypoints, elevationProfile) {
-        if (elevationProfile.size >= 2) {
+        val wpSamples = waypoints.map {
+            ElevationSample(
+                distanceMiles = it.distanceFromStartMiles,
+                elevationFeet = if (it.elevationFeet > 0) it.elevationFeet else (it.weather?.elevationFeet ?: 0)
+            )
+        }
+        val wpMin = wpSamples.filter { it.elevationFeet > 0 }.minOfOrNull { it.elevationFeet } ?: 0
+        val profileHasCorruptZeros = elevationProfile.isNotEmpty() &&
+            wpMin > 25 &&
+            elevationProfile.count { it.elevationFeet <= 0 } >= max(2, elevationProfile.size / 4)
+
+        if (elevationProfile.size >= 2 && !profileHasCorruptZeros && elevationProfile.any { it.elevationFeet > 0 }) {
             elevationProfile
         } else {
-            waypoints.map {
-                ElevationSample(
-                    distanceMiles = it.distanceFromStartMiles,
-                    elevationFeet = if (it.elevationFeet > 0) it.elevationFeet else (it.weather?.elevationFeet ?: 300)
-                )
-            }
+            wpSamples
         }
+    }
+
+    val gainLoss = remember(waypoints, elevSamples) {
+        CyclingMath.computeAscentDescent(waypoints, elevSamples)
     }
 
     val tempsF = waypoints.map { it.weather?.temperatureF ?: 62.0 }
@@ -127,6 +137,15 @@ fun RideTelemetryGraph(
                     text = "Tap graph to inspect",
                     fontSize = 10.sp,
                     color = onSurfaceVariantColor
+                )
+            }
+
+            if (gainLoss.maxElevationFeet > 0) {
+                Text(
+                    text = "Gain +${CyclingMath.formatElevation(gainLoss.totalAscentFeet, units)} • Loss -${CyclingMath.formatElevation(gainLoss.totalDescentFeet, units)} • Peak ${CyclingMath.formatElevation(gainLoss.maxElevationFeet, units)}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RouteBlue
                 )
             }
 
@@ -402,15 +421,14 @@ fun RideTelemetryGraph(
                     )
 
                     drawContext.canvas.nativeCanvas.apply {
-                        // Left Temp labels (Top, Mid, Bottom)
-                        drawText(
-                            CyclingMath.formatTemp(rawMaxTemp, shortTempUnits),
-                            leftPad - 8.dp.toPx(),
-                            yForTemp(rawMaxTemp) + 3.dp.toPx(),
-                            axisPaintLeft
-                        )
-                        val midTemp = (rawMaxTemp + rawMinTemp) * 0.5
-                        if (abs(rawMaxTemp - rawMinTemp) >= 2.0) {
+                        // Left Temp labels (avoid overlapping when flat)
+                        if (abs(rawMaxTemp - rawMinTemp) >= 1.5) {
+                            drawText(
+                                CyclingMath.formatTemp(rawMaxTemp, shortTempUnits),
+                                leftPad - 8.dp.toPx(),
+                                yForTemp(rawMaxTemp) + 3.dp.toPx(),
+                                axisPaintLeft
+                            )
                             drawText(
                                 CyclingMath.formatTemp(rawMinTemp, shortTempUnits),
                                 leftPad - 8.dp.toPx(),
@@ -418,27 +436,37 @@ fun RideTelemetryGraph(
                                 axisPaintLeft
                             )
                         } else {
+                            val midTemp = (rawMaxTemp + rawMinTemp) * 0.5
                             drawText(
                                 CyclingMath.formatTemp(midTemp, shortTempUnits),
                                 leftPad - 8.dp.toPx(),
-                                topPad + plotH * 0.5f,
+                                yForTemp(midTemp) + 3.dp.toPx(),
                                 axisPaintLeft
                             )
                         }
 
-                        // Right Elevation labels (Peak & Base)
-                        drawText(
-                            CyclingMath.formatElevation(rawMaxElev, shortElevUnits),
-                            leftPad + plotW + 5.dp.toPx(),
-                            yForElev(rawMaxElev) + 3.dp.toPx(),
-                            axisPaintRight
-                        )
-                        drawText(
-                            CyclingMath.formatElevation(rawMinElev, shortElevUnits),
-                            leftPad + plotW + 5.dp.toPx(),
-                            topPad + plotH,
-                            axisPaintRight
-                        )
+                        // Right Elevation labels (avoid overlapping when flat)
+                        if (rawMaxElev - rawMinElev >= 40) {
+                            drawText(
+                                CyclingMath.formatElevation(rawMaxElev, shortElevUnits),
+                                leftPad + plotW + 5.dp.toPx(),
+                                yForElev(rawMaxElev) + 3.dp.toPx(),
+                                axisPaintRight
+                            )
+                            drawText(
+                                CyclingMath.formatElevation(rawMinElev, shortElevUnits),
+                                leftPad + plotW + 5.dp.toPx(),
+                                topPad + plotH,
+                                axisPaintRight
+                            )
+                        } else {
+                            drawText(
+                                CyclingMath.formatElevation(rawMaxElev, shortElevUnits),
+                                leftPad + plotW + 5.dp.toPx(),
+                                yForElev(rawMaxElev) + 3.dp.toPx(),
+                                axisPaintRight
+                            )
+                        }
 
                         // Bottom Distance X-Axis ticks (0, 50%, 100%)
                         val yBot = topPad + plotH + 16.dp.toPx()

@@ -332,7 +332,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun addWaypointFromMapTap(lat: Double, lon: Double) {
         val current = _plannedWaypoints.value
-        if (current.size >= 20) return
+        if (current.size >= CyclingMath.MAX_WAYPOINTS) return
         if (_isLoopCompleted.value) {
             _pendingPostLoopAdd.value = PendingPostLoopPointPrompt(null, lat, lon)
             return
@@ -342,7 +342,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun addWaypointFromGeocoded(loc: GeocodedLocation) {
         val current = _plannedWaypoints.value
-        if (current.size >= 20) return
+        if (current.size >= CyclingMath.MAX_WAYPOINTS) return
         val fullLabel = "${loc.name} (${loc.region})"
         _waypointSearchResults.value = emptyList()
         if (_isLoopCompleted.value) {
@@ -354,7 +354,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun pickLocalDestinationForRouteFromGps() {
         val current = _plannedWaypoints.value
-        if (current.size >= 20) return
+        if (current.size >= CyclingMath.MAX_WAYPOINTS) return
         val loc = getDeviceLastKnownLocation()
         val lat = loc?.latitude ?: _userGpsLatLon.value?.first ?: 37.42907
         val lon = loc?.longitude ?: _userGpsLatLon.value?.second ?: -122.25494
@@ -382,7 +382,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         knownElevFt: Int = 0
     ) {
         val current = _plannedWaypoints.value
-        if (current.size >= 20) return
+        if (current.size >= CyclingMath.MAX_WAYPOINTS) return
         importedGeometry = null
         importedRouteName = null
         val idx = current.size
@@ -416,7 +416,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun completeLoopWithFirstPointAsLast() {
         val current = _plannedWaypoints.value
-        if (current.size < 2 || current.size >= 20) return
+        if (current.size < 2 || current.size >= CyclingMath.MAX_WAYPOINTS) return
         val first = current.first()
         importedGeometry = null
         val finishWp = RouteWaypoint(
@@ -521,7 +521,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun densifyPlannedRouteMidpoints() {
         val pts = _plannedWaypoints.value
-        if (pts.size !in 2..19 || _isDensifying.value) return
+        if (pts.size !in 2 until CyclingMath.MAX_WAYPOINTS || _isDensifying.value) return
         viewModelScope.launch {
             _isDensifying.value = true
             val expanded = repository.densifyMidpoints(pts, _routeGeometry.value)
@@ -781,9 +781,15 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         recalculateActiveRoute()
     }
 
+    fun cancelEditingRide() {
+        val returnToRideId = _editingSavedRideId.value
+        clearAllWaypoints()
+        _activeSummaryRideId.value = returnToRideId
+        _requestedTab.value = 1
+    }
+
     fun deleteSavedRide(rideId: String) {
         val current = _savedRides.value
-        if (current.size <= 1) return
         val updated = current.filterNot { it.id == rideId }
         _savedRides.value = updated
         prefs.saveRides(updated)

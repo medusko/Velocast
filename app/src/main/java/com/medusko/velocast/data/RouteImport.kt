@@ -199,7 +199,7 @@ object TrackToRoute {
         val totalMiles = cumMiles.last()
 
         val geometry = downsample(track, MAX_GEOMETRY_POINTS)
-        val waypointCount = (ceil(totalMiles / 5.0).toInt() + 1).coerceIn(2, 20)
+        val waypointCount = (ceil(totalMiles / 4.0).toInt() + 1).coerceIn(2, CyclingMath.MAX_WAYPOINTS)
 
         val waypoints = mutableListOf<RouteWaypoint>()
         var lastIdx = 0
