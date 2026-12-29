@@ -51,6 +51,7 @@ fun RideTelemetryGraph(
     elevationProfile: List<ElevationSample>,
     totalDistanceMiles: Double,
     units: UnitPreferences,
+    renderKey: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     if (waypoints.size < 2) return
@@ -63,7 +64,7 @@ fun RideTelemetryGraph(
         )
     ).coerceAtLeast(0.5)
 
-    val elevSamples = remember(waypoints, elevationProfile) {
+    val elevSamples = remember(waypoints, elevationProfile, renderKey) {
         val wpSamples = waypoints.map {
             ElevationSample(
                 distanceMiles = it.distanceFromStartMiles,
@@ -82,7 +83,7 @@ fun RideTelemetryGraph(
         }
     }
 
-    val gainLoss = remember(waypoints, elevSamples) {
+    val gainLoss = remember(waypoints, elevSamples, renderKey) {
         CyclingMath.computeAscentDescent(waypoints, elevSamples)
     }
 
@@ -98,7 +99,7 @@ fun RideTelemetryGraph(
     val minElevAxis = (rawMinElev - max(60, ((rawMaxElev - rawMinElev) * 0.12).toInt())).coerceAtLeast(0)
     val maxElevAxis = rawMaxElev + max(150, ((rawMaxElev - rawMinElev) * 0.25).toInt())
 
-    var selectedWaypointIdx by remember(waypoints.size) { mutableIntStateOf(0) }
+    var selectedWaypointIdx by remember(waypoints, renderKey) { mutableIntStateOf(0) }
     val activeWp = waypoints.getOrNull(selectedWaypointIdx.coerceIn(waypoints.indices)) ?: waypoints.first()
     val activeWeather = activeWp.weather
 
@@ -127,7 +128,7 @@ fun RideTelemetryGraph(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "TEMPERATURE, WIND & ELEVATION PROFILE",
+                    text = "TEMPERATURE, WIND, AND ELEVATION PROFILE",
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.primary,

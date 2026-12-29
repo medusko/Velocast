@@ -122,8 +122,9 @@ fun MainScreen(
     val stravaRoutes by viewModel.stravaRoutes.collectAsState()
     val isLoadingStravaRoutes by viewModel.isLoadingStravaRoutes.collectAsState()
 
-    // Tab 0 = Plan a Ride, Tab 1 = Saved Rides, Tab 2 = Options
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // Screen 0 = Plan a Ride, Screen 1 = Saved Routes (default on app open), Screen 2 = Options
+    var selectedTab by remember { mutableIntStateOf(1) }
+    var previousNonOptionsTab by remember { mutableIntStateOf(1) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showStravaRoutesDialog by remember { mutableStateOf(false) }
     var showDisplayModeMenu by remember { mutableStateOf(false) }
@@ -149,6 +150,9 @@ fun MainScreen(
         val tab = requestedTab
         if (tab != null) {
             selectedTab = tab
+            if (tab != 2) {
+                previousNonOptionsTab = tab
+            }
             viewModel.clearRequestedTab()
         }
     }
@@ -275,34 +279,18 @@ fun MainScreen(
                                     )
                                 }
 
-                                // Display Mode Switcher (Dark Obsidian, OLED Pure Black, Warm Linen, Feels Like)
+                                // Display Mode Switcher (single icon-only button, no text label)
                                 Box {
-                                    Surface(
-                                        modifier = Modifier
-                                            .height(30.dp)
-                                            .clickable { showDisplayModeMenu = true },
-                                        shape = RoundedCornerShape(15.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                    IconButton(
+                                        onClick = { showDisplayModeMenu = true },
+                                        modifier = Modifier.size(32.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = displayModeIcon(displayMode),
-                                                contentDescription = "Display Mode",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = displayMode.shortLabel,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = displayModeIcon(displayMode),
+                                            contentDescription = "Display Mode (${displayMode.label})",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
 
                                     DropdownMenu(
@@ -357,24 +345,31 @@ fun MainScreen(
                                         }
                                     }
                                 }
+
+                                // Options Gear Button (after display modes)
+                                IconButton(
+                                    onClick = {
+                                        if (selectedTab == 2) {
+                                            selectedTab = previousNonOptionsTab
+                                        } else {
+                                            previousNonOptionsTab = selectedTab
+                                            selectedTab = 2
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Options",
+                                        tint = if (selectedTab == 2) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            },
-            bottomBar = {
-                VelocastFloatingBottomDock(
-                    selectedTab = selectedTab,
-                    savedRidesCount = savedRides.size,
-                    isFeelsLike = feelsLikePalette != null,
-                    onSelectTab = { newTab ->
-                        if (newTab == 1 && selectedTab == 1 && activeSummaryRideId != null) {
-                            viewModel.openSavedRideSummary(null)
-                        } else {
-                            selectedTab = newTab
-                        }
-                    }
-                )
             }
         ) { innerPadding ->
             Box(
@@ -455,6 +450,7 @@ fun MainScreen(
                         onRemoveWaypointAt = viewModel::removeWaypointAt,
                         onClearWaypoints = viewModel::clearAllWaypoints,
                         onCancelEdit = viewModel::cancelEditingRide,
+                        onBackToSavedRoutes = { selectedTab = 1 },
                         onReverseWaypoints = viewModel::reverseWaypoints,
                         onDensifyMidpoints = viewModel::densifyPlannedRouteMidpoints,
                         onToggleMapCameras = viewModel::toggleShowCamerasOnMap,
@@ -481,6 +477,10 @@ fun MainScreen(
                         units = units,
                         pointLayout = savedRidePointLayout,
                         onSelectRideSummary = viewModel::openSavedRideSummary,
+                        onStartPlanRide = {
+                            viewModel.startNewBlankRide()
+                            selectedTab = 0
+                        },
                         onMapStyleSelected = viewModel::updateMapStyleOption,
                         onEditRideInPlanner = { ride ->
                             viewModel.loadSavedRideIntoPlanner(ride)
@@ -518,6 +518,7 @@ fun MainScreen(
                         weatherApiKey = weatherApiKey,
                         openWeatherMapKey = openWeatherMapKey,
                         windyApiKey = windyApiKey,
+                        onCloseOptions = { selectedTab = previousNonOptionsTab },
                         onDisplayModeSelected = viewModel::updateDisplayMode,
                         onMappingOptionSelected = viewModel::updateMappingOption,
                         onMapStyleSelected = viewModel::updateMapStyleOption,
@@ -579,110 +580,6 @@ private fun displayModeIcon(mode: DisplayMode): ImageVector = when (mode) {
     DisplayMode.OLED_BLACK -> Icons.Default.Contrast
     DisplayMode.WARM_LINEN -> Icons.Default.LightMode
     DisplayMode.FEELS_LIKE -> Icons.Default.WbCloudy
-}
-
-// ============================================================================
-// SLEEK COMPACT FLOATING CAPSULE BOTTOM NAVIGATION (REQUIREMENT 7)
-// ============================================================================
-@Composable
-private fun VelocastFloatingBottomDock(
-    selectedTab: Int,
-    savedRidesCount: Int,
-    isFeelsLike: Boolean,
-    onSelectTab: (Int) -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(46.dp),
-            shape = RoundedCornerShape(23.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isFeelsLike) 0.88f else 0.97f),
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-            ),
-            shadowElevation = 6.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FloatingDockItem(
-                    label = "Plan a Ride",
-                    icon = Icons.AutoMirrored.Filled.DirectionsBike,
-                    selected = selectedTab == 0,
-                    onClick = { onSelectTab(0) },
-                    modifier = Modifier.weight(1.12f)
-                )
-                FloatingDockItem(
-                    label = if (savedRidesCount > 0) "Saved ($savedRidesCount)" else "Saved Rides",
-                    icon = Icons.Default.Route,
-                    selected = selectedTab == 1,
-                    onClick = { onSelectTab(1) },
-                    modifier = Modifier.weight(1.08f)
-                )
-                FloatingDockItem(
-                    label = "Options",
-                    icon = Icons.Default.Tune,
-                    selected = selectedTab == 2,
-                    onClick = { onSelectTab(2) },
-                    modifier = Modifier.weight(0.9f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingDockItem(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(19.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(19.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
 }
 
 @Composable
@@ -802,6 +699,7 @@ private fun PlanARideTab(
     onRemoveWaypointAt: (Int) -> Unit,
     onClearWaypoints: () -> Unit,
     onCancelEdit: () -> Unit,
+    onBackToSavedRoutes: () -> Unit,
     onReverseWaypoints: () -> Unit,
     onDensifyMidpoints: () -> Unit,
     onToggleMapCameras: () -> Unit,
@@ -831,16 +729,25 @@ private fun PlanARideTab(
         }
     }
 
+    BackHandler {
+        if (editingRideName != null) {
+            onCancelEdit()
+        } else {
+            onBackToSavedRoutes()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
-        // Optional banner when editing an existing saved ride (Cancel exits without saving)
-        if (editingRideName != null) {
-            item {
+        // Top Navigation / Editing Banner
+        item {
+            if (editingRideName != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
@@ -884,6 +791,34 @@ private fun PlanARideTab(
                             )
                         }
                     }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OutlinedButton(
+                        onClick = onBackToSavedRoutes,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Saved Routes",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Saved Routes", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Text(
+                        text = "PLAN A RIDE",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary,
+                        letterSpacing = 0.7.sp
+                    )
                 }
             }
         }
@@ -1782,6 +1717,7 @@ private fun SavedRidesTab(
     units: UnitPreferences,
     pointLayout: SavedRidePointLayout,
     onSelectRideSummary: (String?) -> Unit,
+    onStartPlanRide: () -> Unit,
     onMapStyleSelected: (MapStyleOption) -> Unit,
     onEditRideInPlanner: (SavedRide) -> Unit,
     onDensifySavedRide: (String) -> Unit,
@@ -1802,13 +1738,13 @@ private fun SavedRidesTab(
             mappingOption = mappingOption,
             mapStyleOption = mapStyleOption,
             routeCameras = summaryRouteCameras,
-            isDensifying = isDensifying,
+            isRefreshing = isRefreshing,
             units = units,
             pointLayout = pointLayout,
             onBackToAllRides = { onSelectRideSummary(null) },
             onMapStyleSelected = onMapStyleSelected,
             onEditRoute = { onEditRideInPlanner(activeSummaryRide) },
-            onDensifyMidpoints = { onDensifySavedRide(activeSummaryRide.id) },
+            onDeleteRide = { onDeleteRide(activeSummaryRide.id) },
             onOpenRouteCameras = { onOpenCamerasForRide(activeSummaryRide) },
             onOpenPointCamera = onOpenCameraForPoint
         )
@@ -1817,23 +1753,51 @@ private fun SavedRidesTab(
 
     var ridePendingDelete by remember { mutableStateOf<SavedRide?>(null) }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp)
+            .navigationBarsPadding()
     ) {
-        if (isRefreshing) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp)
+        ) {
             item {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SAVED ROUTES",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "${savedRides.size} saved",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-        }
+
+            if (isRefreshing) {
+                item {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
 
         if (savedRides.isEmpty()) {
             item {
@@ -2088,6 +2052,43 @@ private fun SavedRidesTab(
                 }
             }
         }
+        }
+
+        // Bottom CTA Button: Plan a Ride
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Button(
+                    onClick = onStartPlanRide,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.DirectionsBike,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Plan a Ride",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+        }
     }
 
     ridePendingDelete?.let { ride ->
@@ -2122,27 +2123,29 @@ private fun FullSavedRideSummaryView(
     mappingOption: MappingOption,
     mapStyleOption: MapStyleOption,
     routeCameras: List<PublicCameraFeed>,
-    isDensifying: Boolean,
+    isRefreshing: Boolean,
     units: UnitPreferences,
     pointLayout: SavedRidePointLayout,
     onBackToAllRides: () -> Unit,
     onMapStyleSelected: (MapStyleOption) -> Unit,
     onEditRoute: () -> Unit,
-    onDensifyMidpoints: () -> Unit,
+    onDeleteRide: () -> Unit,
     onOpenRouteCameras: () -> Unit,
     onOpenPointCamera: (String, Double, Double, WeatherSnapshot?, PublicCameraFeed?) -> Unit
 ) {
     var showMapCameras by remember(ride.id) { mutableStateOf(true) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val hasAnyCameraWithin5Mi = routeCameras.isNotEmpty() || ride.waypoints.any { it.hasNearbyCamera }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp)
     ) {
-        // Top Header Bar: Back to All Rides + Edit Route Button (no inline editing options per 1e.i!)
+        // Top Header Bar: Back to Saved Routes + Edit Route + Delete
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2156,26 +2159,63 @@ private fun FullSavedRideSummaryView(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "All Saved Rides",
+                        contentDescription = "Saved Routes",
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("All Rides", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Saved Routes", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
 
-                Button(
-                    onClick = onEditRoute,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Edit Route", fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    Button(
+                        onClick = onEditRoute,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Edit Route", fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+                    }
+
+                    OutlinedButton(
+                        onClick = { showDeleteConfirm = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        border = BorderStroke(1.dp, HeadwindRed.copy(alpha = 0.65f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete Ride",
+                            tint = HeadwindRed,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Delete",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = HeadwindRed
+                        )
+                    }
                 }
+            }
+        }
+
+        if (isRefreshing) {
+            item {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
 
@@ -2220,7 +2260,7 @@ private fun FullSavedRideSummaryView(
             }
         }
 
-        // Read-Only Blue-Route Map of the Saved Ride (1e & 1b: cameras shown once saved if within 5 miles)
+        // Read-Only Blue-Route Map of the Saved Ride
         item {
             VelocastMapView(
                 mappingOption = mappingOption,
@@ -2231,7 +2271,7 @@ private fun FullSavedRideSummaryView(
                 showCamerasOnMap = showMapCameras && hasAnyCameraWithin5Mi,
                 units = units,
                 isEditable = false,
-                fitBoundsKey = "${ride.id}_${ride.waypoints.size}",
+                fitBoundsKey = "${ride.id}_${ride.updatedAtMillis}_${ride.waypoints.size}",
                 onMapStyleSelected = onMapStyleSelected,
                 onCameraMarkerSelected = { cam ->
                     onOpenPointCamera(
@@ -2268,14 +2308,17 @@ private fun FullSavedRideSummaryView(
             }
         }
 
-        // 2b: Temperature over Distance + Wind Direction Colors + Superimposed Elevation Graph
-        item {
-            RideTelemetryGraph(
-                waypoints = ride.waypoints,
-                elevationProfile = ride.elevationProfile,
-                totalDistanceMiles = ride.totalDistanceMiles,
-                units = units
-            )
+        // 2b: Temperature over Distance + Wind Direction Colors + Superimposed Elevation Graph (re-rendered on every save/edit!)
+        item(key = "graph_${ride.id}_${ride.updatedAtMillis}") {
+            key(ride.id, ride.updatedAtMillis, ride.elevationProfile.size, ride.waypoints.size) {
+                RideTelemetryGraph(
+                    waypoints = ride.waypoints,
+                    elevationProfile = ride.elevationProfile,
+                    totalDistanceMiles = ride.totalDistanceMiles,
+                    units = units,
+                    renderKey = ride.updatedAtMillis
+                )
+            }
         }
 
         // Read-Only Point-by-Point Arrival Breakdown (no edit arrows or delete icons)
@@ -2334,6 +2377,29 @@ private fun FullSavedRideSummaryView(
                 }
             }
         }
+    }
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Saved Ride?", fontWeight = FontWeight.Black) },
+            text = { Text("Delete \"${ride.name}\"?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteRide()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = HeadwindRed, contentColor = Color.White)
+                ) {
+                    Text("Yes, Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
@@ -2562,6 +2628,7 @@ private fun OptionsTab(
     weatherApiKey: String,
     openWeatherMapKey: String,
     windyApiKey: String,
+    onCloseOptions: () -> Unit,
     onDisplayModeSelected: (DisplayMode) -> Unit,
     onMappingOptionSelected: (MappingOption) -> Unit,
     onMapStyleSelected: (MapStyleOption) -> Unit,
@@ -2590,14 +2657,49 @@ private fun OptionsTab(
         expandedSection = if (expandedSection == id) null else id
     }
 
+    BackHandler {
+        onCloseOptions()
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
         contentPadding = PaddingValues(vertical = 10.dp)
     ) {
-        // 1. Display Modes (Dark Obsidian, OLED Pure Black, Warm Linen, Feels Like)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OutlinedButton(
+                    onClick = onCloseOptions,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Back", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Text(
+                    text = "OPTIONS",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 0.8.sp
+                )
+            }
+        }
+
+        // 1. Display Modes (Dark Obsidian, OLED Pure Black, Warm Linen, and Feels Like)
         item {
             ExpandableOptionSection(
                 title = "Display & Theme",

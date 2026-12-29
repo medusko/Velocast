@@ -11,9 +11,9 @@
 
 ## Screenshots
 
-| Plan a Ride • Blank Start (Dark Obsidian) | Full Ride Summary • Blue Route (Dark Obsidian) | Temp, Wind & Elevation Graph (OLED Pure Black) |
+| Plan a Ride • Blank Start (Dark Obsidian) | Full Ride Summary • Blue Route (Dark Obsidian) | Temp, Wind, and Elevation Graph (OLED Pure Black) |
 | :---: | :---: | :---: |
-| <img src="store_assets/screenshots/plan_blank_dark.png" alt="Blank Plan a Ride map with bottom-right zoom controls and compact floating dock in Dark Obsidian mode" width="240" /> | <img src="store_assets/screenshots/ride_summary_map_dark.png" alt="Full Ride Summary for Woodside, Old La Honda and Kings Mountain loop with blue route polyline" width="240" /> | <img src="store_assets/screenshots/ride_graph_oled.png" alt="Temperature over distance graph colored by wind impact with superimposed elevation profile in OLED Pure Black mode" width="240" /> |
+| <img src="store_assets/screenshots/plan_blank_dark.png" alt="Blank Plan a Ride map with bottom-right zoom controls and compact floating dock in Dark Obsidian mode" width="240" /> | <img src="store_assets/screenshots/ride_summary_map_dark.png" alt="Full Ride Summary for Woodside, Old La Honda, and Kings Mountain loop with blue route polyline" width="240" /> | <img src="store_assets/screenshots/ride_graph_oled.png" alt="Temperature over distance graph colored by wind impact with superimposed elevation profile in OLED Pure Black mode" width="240" /> |
 
 | Plan a Ride • Sunny Sky (Feels Like Mode) | Compact Options • Night Sky (Feels Like Mode) | Compact Expandable Options (Dark Obsidian) |
 | :---: | :---: | :---: |
@@ -23,7 +23,7 @@
 
 1. **Streamlined 3-Tab Layout & Compact Floating Dock:**
    - Opens directly on a clean, blank **Plan a Ride** map centered on your live first-boot GPS location, paired with **Saved Rides** and compact expandable **Options** inside a low-profile floating bottom capsule.
-2. **Plan a Ride (Draggable Points, Loop Completion & Route Cast):**
+2. **Plan a Ride (Draggable Points, Loop Completion, and Route Cast):**
    - Tap to add up to **20 route waypoints**, **drag and drop** any marker on the map, use bottom-right **`+` / `-` zoom controls** and a clean **`(i)` tips button**, or import **GPX** and **Strava** routes.
    - Tap Point 1 to set it as your finish point, or drag a point onto Point 1 for a **Complete the Loop** (`Yes` / `No`) prompt that tracks overlapping return-pass wind and temperature shifts and asks before extending a completed loop.
    - Keeps map cameras off by default (`Cams: OFF`) while planning, disables camera buttons whenever no live camera exists within **5 miles**, and renders routes in high-contrast **cycling blue** so route lines never resemble amber crosswinds.

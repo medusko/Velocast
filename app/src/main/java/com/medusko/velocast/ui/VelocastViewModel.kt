@@ -717,15 +717,30 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         _pendingSaveConflict.value = null
     }
 
+    fun startNewBlankRide() {
+        clearAllWaypoints()
+        _requestedTab.value = 0
+    }
+
     private fun commitSavedRide(
         targetIdToUpdate: String?,
         rideName: String
     ) {
         val pts = _plannedWaypoints.value
         if (pts.size < 2) return
+        val geomSnapshot = _routeGeometry.value
+        val elevProfileSnapshot = _plannedElevationProfile.value
+        val distSnapshot = _plannedDistanceMiles.value
+        val durSnapshot = _plannedDurationMinutes.value
+        val speedSnapshot = _riderSpeedMph.value
+        val startOffsetSnapshot = _startHourOffset.value
+        val fixedGeometrySnapshot = importedGeometry
+        val isImportedSnapshot = importedGeometry != null
+        val isLoopSnapshot = _isLoopCompleted.value
+
         val startLabel = pts.first().label.substringBefore(" (")
         val finishLabel = pts.last().label.substringBefore(" (")
-        val subtitle = if (_isLoopCompleted.value || startLabel.equals(finishLabel, ignoreCase = true)) {
+        val subtitle = if (isLoopSnapshot || startLabel.equals(finishLabel, ignoreCase = true)) {
             "$startLabel Loop (${pts.size} points)"
         } else {
             "$startLabel -> $finishLabel (${pts.size} points)"
@@ -733,21 +748,24 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
         val savedId = targetIdToUpdate ?: "ride_${UUID.randomUUID().toString().take(8)}"
         val existing = _savedRides.value.firstOrNull { it.id == targetIdToUpdate }
+        val saveTimestamp = System.currentTimeMillis()
 
         val rideToSave = SavedRide(
             id = savedId,
             name = rideName,
             closestPlaceName = subtitle,
             region = subtitle,
-            totalDistanceMiles = _plannedDistanceMiles.value,
-            estimatedMinutes = _plannedDurationMinutes.value,
-            averageSpeedMph = _riderSpeedMph.value,
+            totalDistanceMiles = distSnapshot,
+            estimatedMinutes = durSnapshot,
+            averageSpeedMph = speedSnapshot,
             waypoints = pts,
-            routeGeometry = _routeGeometry.value,
-            elevationProfile = _plannedElevationProfile.value,
-            importedRoute = importedGeometry != null,
+            routeGeometry = geomSnapshot,
+            elevationProfile = elevProfileSnapshot,
+            importedRoute = isImportedSnapshot,
             isDemo = existing?.isDemo ?: false,
-            isLoopCompleted = _isLoopCompleted.value
+            isLoopCompleted = isLoopSnapshot,
+            createdAtMillis = existing?.createdAtMillis ?: saveTimestamp,
+            updatedAtMillis = saveTimestamp
         )
 
         val updatedList = if (targetIdToUpdate != null && existing != null) {
@@ -759,10 +777,43 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         _savedRides.value = updatedList
         prefs.saveRides(updatedList)
 
-        // Reset Plan a Ride to blank and transition straight into Full Ride Summary (1e)
+        // Reset Plan a Ride to blank and transition straight into Full Ride Summary
         clearAllWaypoints()
         openSavedRideSummary(savedId)
         _requestedTab.value = 1
+
+        // Always recalculate fresh geometry, terrain elevation samples, and arrival weather on save/edit
+        // so the elevation graph re-renders cleanly with up-to-date elevation and forecast data
+        viewModelScope.launch {
+            _isRefreshingRides.value = true
+            val freshCalc = repository.calculateRouteForecast(
+                rawPoints = pts,
+                avgSpeedMph = speedSnapshot,
+                startHourOffset = startOffsetSnapshot,
+                fixedGeometry = fixedGeometrySnapshot
+            )
+            val refreshedTimestamp = System.currentTimeMillis()
+            val refreshedList = _savedRides.value.map { current ->
+                if (current.id == savedId) {
+                    current.copy(
+                        waypoints = freshCalc.waypoints,
+                        routeGeometry = freshCalc.geometry,
+                        elevationProfile = freshCalc.elevationProfile,
+                        totalDistanceMiles = if (freshCalc.totalDistanceMiles > 0.05) freshCalc.totalDistanceMiles else current.totalDistanceMiles,
+                        estimatedMinutes = if (freshCalc.estimatedMinutes > 0) freshCalc.estimatedMinutes else current.estimatedMinutes,
+                        updatedAtMillis = refreshedTimestamp
+                    )
+                } else {
+                    current
+                }
+            }
+            _savedRides.value = refreshedList
+            prefs.saveRides(refreshedList)
+            if (_activeSummaryRideId.value == savedId) {
+                _summaryRouteCameras.value = repository.fetchPublicCamerasAlongRoute(freshCalc.waypoints)
+            }
+            _isRefreshingRides.value = false
+        }
     }
 
     fun loadSavedRideIntoPlanner(ride: SavedRide) {
@@ -817,7 +868,8 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
                     routeGeometry = calc.geometry,
                     elevationProfile = calc.elevationProfile,
                     totalDistanceMiles = if (calc.totalDistanceMiles > 0.1) calc.totalDistanceMiles else ride.totalDistanceMiles,
-                    estimatedMinutes = if (calc.estimatedMinutes > 0) calc.estimatedMinutes else ride.estimatedMinutes
+                    estimatedMinutes = if (calc.estimatedMinutes > 0) calc.estimatedMinutes else ride.estimatedMinutes,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
             }
             _savedRides.value = updatedRides

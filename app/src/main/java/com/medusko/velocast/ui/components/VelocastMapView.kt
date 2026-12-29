@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
@@ -480,9 +481,9 @@ fun VelocastMapView(
                             ) {
                                 Text(
                                     text = if (isEditable) {
-                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Drag any point to move it, or drop a point onto Point 1 to complete a loop. Tap Point 1 to set it as your finish."
+                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Drag any point to move it, drop a point onto Point 1 to complete a loop, or tap the crosshair button to recenter on your route."
                                     } else {
-                                        "Read-only ride map. Tap any point marker for arrival wind and temperature, use +/- to zoom, or tap Edit Route to modify waypoints."
+                                        "Read-only ride map. Tap any point marker for arrival wind and temperature, use +/- or the crosshair button to zoom and recenter, or tap Edit Route to modify waypoints."
                                     },
                                     color = Color(0xFFE5ECF6),
                                     fontSize = 10.5.sp,
@@ -524,46 +525,78 @@ fun VelocastMapView(
                 }
             }
 
-            // Bottom-Right: +/- Zoom Buttons
-            Surface(
+            // Bottom-Right: Recenter Route Button + +/- Zoom Buttons
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(10.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xEC0B1220),
-                border = BorderStroke(1.dp, Color(0xFF334360))
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xEC0B1220),
+                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.65f))
+                ) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clickable { mapViewRef?.controller?.zoomIn() },
+                            .clickable {
+                                recenterMapOnRoute(
+                                    mapView = mapViewRef,
+                                    waypoints = waypoints,
+                                    routeGeometry = routeGeometry,
+                                    fallbackLatLon = initialCenterLatLon
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Zoom In",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
+                            imageVector = Icons.Default.CenterFocusStrong,
+                            contentDescription = "Recenter Route",
+                            tint = AccentBlue,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.width(24.dp),
-                        thickness = 0.8.dp,
-                        color = Color(0xFF2D3952)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clickable { mapViewRef?.controller?.zoomOut() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Remove,
-                            contentDescription = "Zoom Out",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xEC0B1220),
+                    border = BorderStroke(1.dp, Color(0xFF334360))
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { mapViewRef?.controller?.zoomIn() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Zoom In",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.width(24.dp),
+                            thickness = 0.8.dp,
+                            color = Color(0xFF2D3952)
                         )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { mapViewRef?.controller?.zoomOut() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = "Zoom Out",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -726,6 +759,51 @@ fun VelocastMapView(
                 }
             }
         }
+    }
+}
+
+private fun recenterMapOnRoute(
+    mapView: MapView?,
+    waypoints: List<RouteWaypoint>,
+    routeGeometry: List<Pair<Double, Double>>,
+    fallbackLatLon: Pair<Double, Double>?
+) {
+    val mv = mapView ?: return
+    val pts = when {
+        routeGeometry.size >= 2 -> routeGeometry.map { GeoPoint(it.first, it.second) }
+        waypoints.isNotEmpty() -> waypoints.map { GeoPoint(it.latitude, it.longitude) }
+        else -> emptyList()
+    }
+    if (pts.size >= 2) {
+        val minLat = pts.minOf { it.latitude }
+        val maxLat = pts.maxOf { it.latitude }
+        val minLon = pts.minOf { it.longitude }
+        val maxLon = pts.maxOf { it.longitude }
+        if ((maxLat - minLat) < 0.0005 && (maxLon - minLon) < 0.0005) {
+            mv.controller.setZoom(14.5)
+            mv.controller.animateTo(pts.first())
+        } else {
+            val latPad = max(0.008, (maxLat - minLat) * 0.22)
+            val lonPad = max(0.008, (maxLon - minLon) * 0.22)
+            val bbox = BoundingBox(
+                min(85.0, maxLat + latPad),
+                min(180.0, maxLon + lonPad),
+                max(-85.0, minLat - latPad),
+                max(-180.0, minLon - lonPad)
+            )
+            try {
+                mv.zoomToBoundingBox(bbox, true)
+            } catch (_: Exception) {
+                mv.controller.animateTo(pts.first())
+            }
+        }
+    } else if (pts.size == 1) {
+        mv.controller.setZoom(13.8)
+        mv.controller.animateTo(pts.first())
+    } else {
+        val target = fallbackLatLon ?: Pair(37.42907, -122.25494)
+        mv.controller.setZoom(12.5)
+        mv.controller.animateTo(GeoPoint(target.first, target.second))
     }
 }
 

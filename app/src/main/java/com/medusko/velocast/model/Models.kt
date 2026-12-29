@@ -97,7 +97,7 @@ enum class WeatherApiOption(
         id = "open_meteo",
         title = "Open-Meteo Microclimate",
         badge = "Default • Best",
-        description = "Combines NOAA HRRR, DWD ICON & ECMWF models for high-resolution microclimate accuracy, hourly wind vectors, UV, and sun times.",
+        description = "Combines NOAA HRRR, DWD ICON, and ECMWF models for high-resolution microclimate accuracy, hourly wind vectors, UV, and sun times.",
         requiresOptionalKey = false
     ),
     NOAA_NWS(
@@ -143,7 +143,7 @@ enum class WeatherApiOption(
                 DistanceUnit.KILOMETERS -> "2 km"
                 DistanceUnit.BOTH -> "1.2 mi / 2 km"
             }
-            "Combines NOAA HRRR $hrrr, DWD ICON $icon & ECMWF models for high-resolution microclimate accuracy."
+            "Combines NOAA HRRR $hrrr, DWD ICON $icon, and ECMWF models for high-resolution microclimate accuracy."
         } else {
             description
         }
@@ -171,7 +171,7 @@ enum class CameraFeedOption(
         id = "state_dot_511",
         title = "State & Regional DOT 511 Feeds",
         badge = "Highway & Pass Cams",
-        description = "Live Caltrans, WSDOT, CDOT, NYSDOT & 511 roadside traffic and mountain pass camera snapshots."
+        description = "Live Caltrans, WSDOT, CDOT, NYSDOT, and 511 roadside traffic and mountain pass camera snapshots."
     );
 
     companion object {
@@ -326,7 +326,8 @@ data class SavedRide(
     val importedRoute: Boolean = false,
     val isDemo: Boolean = false,
     val isLoopCompleted: Boolean = false,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class PublicCameraFeed(

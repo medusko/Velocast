@@ -154,7 +154,7 @@ fun AboutVelocastDialog(
                                         }
                                     }
                                     Text(
-                                        text = "Route-Ahead Cycling Wind, Microclimate & Camera HUD",
+                                        text = "Route-Ahead Cycling Wind, Microclimate, and Camera HUD",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

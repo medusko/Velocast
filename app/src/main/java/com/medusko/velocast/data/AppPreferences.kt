@@ -137,7 +137,12 @@ class AppPreferences(context: Context) {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val id = obj.getString("id")
-                val name = obj.getString("name")
+                val rawName = obj.getString("name")
+                val name = if (id == "demo_woodside_olh_kings" && rawName == "Woodside, Old La Honda & Kings Mtn Loop") {
+                    "Woodside, Old La Honda, and Kings Mtn Loop"
+                } else {
+                    rawName
+                }
                 val wpArr = obj.getJSONArray("waypoints")
                 val waypoints = mutableListOf<RouteWaypoint>()
                 for (w in 0 until wpArr.length()) {
@@ -190,7 +195,8 @@ class AppPreferences(context: Context) {
                         importedRoute = obj.optBoolean("importedRoute", false),
                         isDemo = obj.optBoolean("isDemo", false),
                         isLoopCompleted = obj.optBoolean("isLoopCompleted", false),
-                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                        createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                        updatedAtMillis = obj.optLong("updatedAtMillis", obj.optLong("createdAtMillis", System.currentTimeMillis()))
                     )
                 )
             }
@@ -230,6 +236,7 @@ class AppPreferences(context: Context) {
                     put("elevationProfile", eArr)
                 }
                 put("createdAtMillis", r.createdAtMillis)
+                put("updatedAtMillis", r.updatedAtMillis)
                 val wpArr = JSONArray()
                 r.waypoints.forEach { wp ->
                     wpArr.put(
@@ -257,7 +264,7 @@ class AppPreferences(context: Context) {
         fun defaultSavedRides(): List<SavedRide> = listOf(
             SavedRide(
                 id = "demo_woodside_olh_kings",
-                name = "Woodside, Old La Honda & Kings Mtn Loop",
+                name = "Woodside, Old La Honda, and Kings Mtn Loop",
                 closestPlaceName = "Woodside Rd & Cañada Rd -> Old La Honda -> Kings Mountain Rd",
                 region = "Woodside, CA, USA",
                 totalDistanceMiles = 18.6,
