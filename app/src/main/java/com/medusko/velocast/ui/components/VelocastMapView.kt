@@ -22,8 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FreeBreakfast
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Loop
@@ -39,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,6 +52,7 @@ import com.medusko.velocast.model.*
 import com.medusko.velocast.ui.theme.AccentBlue
 import com.medusko.velocast.ui.theme.CrosswindAmber
 import com.medusko.velocast.ui.theme.HeadwindRed
+import com.medusko.velocast.ui.theme.MeduskoGold
 import com.medusko.velocast.ui.theme.RouteBlue
 import com.medusko.velocast.ui.theme.TailwindGreen
 import org.osmdroid.config.Configuration
@@ -58,21 +65,66 @@ import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
+import org.osmdroid.views.Projection
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private class DragTouchTracker {
     var activeIndex: Int? = null
     var downX: Float = 0f
     var downY: Float = 0f
     var isDragging: Boolean = false
+    var readOnlyDownX: Float = 0f
+    var readOnlyDownY: Float = 0f
+    var readOnlyTapCandidate: Boolean = false
     val waypointMarkers: MutableList<Marker> = mutableListOf()
+    val cameraMarkers: MutableList<Pair<Marker, PublicCameraFeed>> = mutableListOf()
     var routeLine: Polyline? = null
     var casingLine: Polyline? = null
+
+    fun findHitWaypointIndices(
+        x: Float,
+        y: Float,
+        projection: Projection,
+        density: Float,
+        tmpPt: Point
+    ): List<Int> {
+        val hits = mutableListOf<Int>()
+        val circleRadiusPx = 25f * density
+        val pillHalfWidthPx = 33f * density
+        val pillTopPx = 13f * density
+        val pillBottomPx = 35f * density
+        for (i in waypointMarkers.indices) {
+            val m = waypointMarkers[i]
+            projection.toPixels(m.position, tmpPt)
+            val dx = x - tmpPt.x
+            val dy = y - tmpPt.y
+            val inCircle = hypot(dx, dy) <= circleRadiusPx
+            val inEtaPill = abs(dx) <= pillHalfWidthPx && dy in pillTopPx..pillBottomPx
+            if (inCircle || inEtaPill) {
+                hits.add(i)
+            }
+        }
+        return hits
+    }
+}
+
+private fun pickWaypointFromHits(hits: List<Int>, currentSelected: Int?): Int? {
+    if (hits.isEmpty()) return null
+    if (hits.size == 1) return hits.first()
+    if (currentSelected != null && currentSelected in hits) {
+        val pos = hits.indexOf(currentSelected)
+        return hits[(pos + 1) % hits.size]
+    }
+    // When Start (0) and Loop Finish overlap and neither is selected yet, show Start first, then tap again for Finish
+    return if (0 in hits) 0 else hits.last()
 }
 
 @SuppressLint("ClickableViewAccessibility")
@@ -85,7 +137,10 @@ fun VelocastMapView(
     cameras: List<PublicCameraFeed>,
     showCamerasOnMap: Boolean,
     units: UnitPreferences,
+    startTimeMillis: Long = System.currentTimeMillis(),
     isEditable: Boolean = true,
+    isFullScreen: Boolean = false,
+    topHudExtraPadding: Dp = 0.dp,
     initialCenterLatLon: Pair<Double, Double>? = null,
     fitBoundsKey: String? = null,
     onMapStyleSelected: (MapStyleOption) -> Unit,
@@ -93,6 +148,9 @@ fun VelocastMapView(
     onWaypointDragged: (index: Int, newLat: Double, newLon: Double, mergedOntoFirst: Boolean) -> Unit = { _, _, _, _ -> },
     onUseFirstPointAsLast: () -> Unit = {},
     onDeleteWaypointAt: ((Int) -> Unit)? = null,
+    onTakeBreakAtWaypoint: ((Int) -> Unit)? = null,
+    onOpenFullScreen: (() -> Unit)? = null,
+    onOpenPointCamera: ((RouteWaypoint) -> Unit)? = null,
     onCameraMarkerSelected: (PublicCameraFeed) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,6 +159,7 @@ fun VelocastMapView(
 
     val currentWaypoints by rememberUpdatedState(waypoints)
     val currentEditable by rememberUpdatedState(isEditable)
+    val currentFullScreen by rememberUpdatedState(isFullScreen)
     val currentOnTap by rememberUpdatedState(onMapTapAddWaypoint)
     val currentOnDragged by rememberUpdatedState(onWaypointDragged)
     val currentOnCam by rememberUpdatedState(onCameraMarkerSelected)
@@ -128,19 +187,26 @@ fun VelocastMapView(
         }
     }
 
-    Surface(
-        modifier = modifier
+    val containerShape = if (isFullScreen) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp)
+    val containerModifier = if (isFullScreen) {
+        modifier.fillMaxSize()
+    } else {
+        modifier
             .fillMaxWidth()
-            .height(if (isEditable) 380.dp else 300.dp),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            .height(if (isEditable) 380.dp else 300.dp)
+    }
+
+    Surface(
+        modifier = containerModifier,
+        shape = containerShape,
+        border = if (isFullScreen) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(16.dp)),
+                    .clip(containerShape),
                 factory = { ctx ->
                     MapView(ctx).apply {
                         mapViewRef = this
@@ -157,9 +223,63 @@ fun VelocastMapView(
 
                         setOnTouchListener { v, event ->
                             if (!currentEditable) {
-                                // In read-only summary mode, allow single-finger vertical page scrolling to reach the graph
-                                if (event.pointerCount > 1) {
+                                // In full-screen mode or pinch-zoom, disallow parent interception so map pans freely
+                                if (currentFullScreen || event.pointerCount > 1) {
                                     v.parent?.requestDisallowInterceptTouchEvent(true)
+                                }
+                                if (event.pointerCount > 1) {
+                                    dragTracker.readOnlyTapCandidate = false
+                                    return@setOnTouchListener false
+                                }
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        dragTracker.readOnlyDownX = event.x
+                                        dragTracker.readOnlyDownY = event.y
+                                        dragTracker.readOnlyTapCandidate = true
+                                    }
+                                    MotionEvent.ACTION_MOVE -> {
+                                        val moved = hypot(
+                                            event.x - dragTracker.readOnlyDownX,
+                                            event.y - dragTracker.readOnlyDownY
+                                        )
+                                        if (moved >= 10f * density) {
+                                            dragTracker.readOnlyTapCandidate = false
+                                        }
+                                    }
+                                    MotionEvent.ACTION_CANCEL -> {
+                                        dragTracker.readOnlyTapCandidate = false
+                                    }
+                                    MotionEvent.ACTION_UP -> {
+                                        val moved = hypot(
+                                            event.x - dragTracker.readOnlyDownX,
+                                            event.y - dragTracker.readOnlyDownY
+                                        )
+                                        val isTap = dragTracker.readOnlyTapCandidate && moved < 10f * density
+                                        dragTracker.readOnlyTapCandidate = false
+                                        if (isTap) {
+                                            val hits = dragTracker.findHitWaypointIndices(
+                                                x = event.x,
+                                                y = event.y,
+                                                projection = projection,
+                                                density = density,
+                                                tmpPt = tmpPt
+                                            )
+                                            val chosenWp = pickWaypointFromHits(hits, selectedWaypointIndex)
+                                            if (chosenWp != null) {
+                                                showInfoHint = false
+                                                selectedWaypointIndex = chosenWp
+                                                return@setOnTouchListener true
+                                            }
+                                            val hitCam = dragTracker.cameraMarkers.lastOrNull { (cm, _) ->
+                                                projection.toPixels(cm.position, tmpPt)
+                                                hypot(event.x - tmpPt.x, event.y - tmpPt.y) <= 22f * density
+                                            }?.second
+                                            if (hitCam != null) {
+                                                currentOnCam(hitCam)
+                                                return@setOnTouchListener true
+                                            }
+                                        }
+                                    }
                                 }
                                 return@setOnTouchListener false
                             }
@@ -174,17 +294,14 @@ fun VelocastMapView(
 
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
-                                    var hitIdx: Int? = null
-                                    val hitRadiusPx = 28f * density
-                                    for (i in dragTracker.waypointMarkers.indices.reversed()) {
-                                        val m = dragTracker.waypointMarkers[i]
-                                        projection.toPixels(m.position, tmpPt)
-                                        val d = hypot(event.x - tmpPt.x, event.y - tmpPt.y)
-                                        if (d <= hitRadiusPx) {
-                                            hitIdx = i
-                                            break
-                                        }
-                                    }
+                                    val hits = dragTracker.findHitWaypointIndices(
+                                        x = event.x,
+                                        y = event.y,
+                                        projection = projection,
+                                        density = density,
+                                        tmpPt = tmpPt
+                                    )
+                                    val hitIdx = hits.lastOrNull()
                                     if (hitIdx != null) {
                                         dragTracker.activeIndex = hitIdx
                                         dragTracker.downX = event.x
@@ -225,7 +342,14 @@ fun VelocastMapView(
 
                                     if (!wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
                                         showInfoHint = false
-                                        selectedWaypointIndex = idx
+                                        val hits = dragTracker.findHitWaypointIndices(
+                                            x = event.x,
+                                            y = event.y,
+                                            projection = projection,
+                                            density = density,
+                                            tmpPt = tmpPt
+                                        )
+                                        selectedWaypointIndex = pickWaypointFromHits(hits, selectedWaypointIndex) ?: idx
                                     } else if (wasDragging && event.actionMasked == MotionEvent.ACTION_UP) {
                                         val gp = projection.fromPixels(event.x.toInt(), event.y.toInt())
                                         val wps = currentWaypoints
@@ -263,8 +387,10 @@ fun VelocastMapView(
                         return@AndroidView
                     }
 
+                    val activeSelectedIdx = selectedWaypointIndex
                     mapView.overlays.clear()
                     dragTracker.waypointMarkers.clear()
+                    dragTracker.cameraMarkers.clear()
                     dragTracker.routeLine = null
                     dragTracker.casingLine = null
 
@@ -334,22 +460,31 @@ fun VelocastMapView(
                                         true
                                     }
                                 }
+                                dragTracker.cameraMarkers.add(camMarker to cam)
                                 mapView.overlays.add(camMarker)
                             }
                     }
 
-                    // 4. Waypoint Markers
+                    // 4. Waypoint Markers with Clock ETA Badges
                     waypoints.forEachIndexed { idx, wp ->
-                        val bikeDrawable = createBikeWaypointMarkerDrawable(
+                        val etaBadge = CyclingMath.formatEtaBadgeText(
+                            startTimeMillis = startTimeMillis,
+                            offsetMinutes = wp.arrivalMinutesFromStart,
+                            breakMinutes = wp.breakMinutes
+                        )
+                        val markerArt = createBikeWaypointMarkerDrawable(
                             context = context,
                             pointNumber = idx + 1,
-                            impact = wp.windImpact
+                            impact = wp.windImpact,
+                            etaText = etaBadge,
+                            breakMinutes = wp.breakMinutes,
+                            isSelected = activeSelectedIdx == idx
                         )
                         val marker = Marker(mapView).apply {
                             position = GeoPoint(wp.latitude, wp.longitude)
-                            icon = bikeDrawable
+                            icon = markerArt.drawable
                             infoWindow = null
-                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                            setAnchor(0.5f, markerArt.anchorV)
                             setOnMarkerClickListener { _, _ ->
                                 showInfoHint = false
                                 selectedWaypointIndex = idx
@@ -388,11 +523,20 @@ fun VelocastMapView(
                 }
             )
 
+            val topControlsModifier = if (isFullScreen) {
+                Modifier
+                    .statusBarsPadding()
+                    .padding(top = topHudExtraPadding + 8.dp, start = 12.dp, end = 12.dp)
+            } else {
+                Modifier.padding(10.dp)
+            }
+            val bottomInsetModifier = if (isFullScreen) Modifier.navigationBarsPadding() else Modifier
+
             // Top-Left: Point Count HUD
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(10.dp),
+                    .then(topControlsModifier),
                 shape = RoundedCornerShape(8.dp),
                 color = Color(0xEC0B1220),
                 border = BorderStroke(1.dp, RouteBlue.copy(alpha = 0.7f))
@@ -422,7 +566,7 @@ fun VelocastMapView(
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(10.dp),
+                    .then(topControlsModifier),
                 shape = RoundedCornerShape(8.dp),
                 color = Color(0xEC0B1220),
                 border = BorderStroke(1.dp, Color(0xFF2D3952))
@@ -459,13 +603,14 @@ fun VelocastMapView(
                 }
             }
 
-            // Bottom-Left: (i) Information Button (replaces permanent bottom disclaimer bar)
+            // Bottom-Left: (i) Information Button (+ tap-a-point prompt in full screen)
             if (selectedWaypointPopup == null) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .then(bottomInsetModifier)
                         .padding(10.dp)
-                        .widthIn(max = 265.dp),
+                        .widthIn(max = 275.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     AnimatedVisibility(visible = showInfoHint) {
@@ -481,9 +626,9 @@ fun VelocastMapView(
                             ) {
                                 Text(
                                     text = if (isEditable) {
-                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Drag any point to move it, drop a point onto Point 1 to complete a loop, or tap the crosshair button to recenter on your route."
+                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Each point shows its estimated arrival time. Drag any point to move it, drop a point onto Point 1 to complete a loop, or tap any point to view conditions and add a break."
                                     } else {
-                                        "Read-only ride map. Tap any point marker for arrival wind and temperature, use +/- or the crosshair button to zoom and recenter, or tap Edit Route to modify waypoints."
+                                        "Tap any point marker on the route to inspect arrival temperature, wind, gusts, rain chance, UV, and ETA, or to schedule a break at that stop."
                                     },
                                     color = Color(0xFFE5ECF6),
                                     fontSize = 10.5.sp,
@@ -502,37 +647,81 @@ fun VelocastMapView(
                         }
                     }
 
-                    Surface(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clickable { showInfoHint = !showInfoHint },
-                        shape = CircleShape,
-                        color = Color(0xEC0B1220),
-                        border = BorderStroke(
-                            1.dp,
-                            if (showInfoHint) AccentBlue else Color(0xFF334360)
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = "Map Instructions",
-                                tint = if (showInfoHint) AccentBlue else Color(0xFFD6DCE8),
-                                modifier = Modifier.size(17.dp)
+                        Surface(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable { showInfoHint = !showInfoHint },
+                            shape = CircleShape,
+                            color = Color(0xEC0B1220),
+                            border = BorderStroke(
+                                1.dp,
+                                if (showInfoHint) AccentBlue else Color(0xFF334360)
                             )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = "Map Instructions",
+                                    tint = if (showInfoHint) AccentBlue else Color(0xFFD6DCE8),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+
+                        if (isFullScreen && waypoints.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xEC0B1220),
+                                border = BorderStroke(1.dp, Color(0xFF334360))
+                            ) {
+                                Text(
+                                    text = "Tap any point for conditions & breaks",
+                                    color = Color(0xFFD6DCE8),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Bottom-Right: Recenter Route Button + +/- Zoom Buttons
+            // Bottom-Right: Full Screen Expand (when provided) + Recenter Route + +/- Zoom Buttons
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .then(bottomInsetModifier)
                     .padding(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (!isFullScreen && onOpenFullScreen != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xEC0B1220),
+                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.7f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { onOpenFullScreen() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Full Screen Map",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xEC0B1220),
@@ -601,12 +790,13 @@ fun VelocastMapView(
                 }
             }
 
-            // Waypoint Popup Card (includes "Use as Last Point" when tapping Point 1!)
+            // Waypoint Conditions & ETA Popup Card
             AnimatedVisibility(
                 visible = selectedWaypointPopup != null,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = 10.dp, end = 56.dp)
+                    .then(bottomInsetModifier)
+                    .padding(start = 10.dp, bottom = 10.dp, end = 54.dp)
             ) {
                 selectedWaypointPopup?.let { wp ->
                     val w = wp.weather
@@ -616,27 +806,40 @@ fun VelocastMapView(
                         WindImpact.CROSSWIND -> CrosswindAmber
                         WindImpact.CALM -> AccentBlue
                     }
+                    val etaClock = CyclingMath.formatEtaClock(startTimeMillis, wp.arrivalMinutesFromStart)
+                    val offsetText = if (wp.index == 0 && wp.arrivalMinutesFromStart == 0) {
+                        "Start"
+                    } else {
+                        "+${CyclingMath.formatDurationCompact(wp.arrivalMinutesFromStart)}"
+                    }
+                    val elevFt = if (wp.elevationFeet > 0) wp.elevationFeet else (w?.elevationFeet ?: 0)
+                    val colocatedOther = waypoints.firstOrNull { other ->
+                        other.index != wp.index &&
+                            CyclingMath.haversineMiles(wp.latitude, wp.longitude, other.latitude, other.longitude) <= 0.06
+                    }
+                    val canTakeBreakHere = onTakeBreakAtWaypoint != null &&
+                        (wp.index < waypoints.lastIndex || waypoints.size == 1)
                     val canCompleteLoopFromFirst = isEditable &&
-                            wp.index == 0 &&
-                            waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS &&
-                            CyclingMath.haversineMiles(
-                                waypoints.first().latitude,
-                                waypoints.first().longitude,
-                                waypoints.last().latitude,
-                                waypoints.last().longitude
-                            ) > 0.08
+                        wp.index == 0 &&
+                        waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS &&
+                        CyclingMath.haversineMiles(
+                            waypoints.first().latitude,
+                            waypoints.first().longitude,
+                            waypoints.last().latitude,
+                            waypoints.last().longitude
+                        ) > 0.08
 
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xF50E1626),
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color(0xF60C1424),
                         border = BorderStroke(1.5.dp, impactCol)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 11.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -663,27 +866,66 @@ fun VelocastMapView(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Pt ${wp.index + 1}: ${wp.label}",
+                                            text = "Pt ${wp.index + 1}/${waypoints.size}: ${wp.label}",
                                             color = Color.White,
                                             fontWeight = FontWeight.Black,
                                             fontSize = 12.5.sp,
-                                            maxLines = 1
+                                            maxLines = if (isFullScreen) 2 else 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        val weatherLine = if (w != null) {
-                                            "${CyclingMath.formatTemp(w.temperatureF, units)} • ${CyclingMath.formatSpeed(w.windSpeedMph, units)} ${w.windCardinal} (${wp.windImpact.label})"
-                                        } else {
-                                            "ETA ${wp.etaLabel} • ${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)}"
-                                        }
                                         Text(
-                                            text = weatherLine,
-                                            color = impactCol,
+                                            text = "ETA $etaClock ($offsetText) • ${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)} • Elev ${CyclingMath.formatElevation(elevFt, units)}",
+                                            color = Color(0xFF93C5FD),
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 10.5.sp
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (waypoints.size > 1) {
+                                        IconButton(
+                                            onClick = {
+                                                val prev = (wp.index - 1 + waypoints.size) % waypoints.size
+                                                selectedWaypointIndex = prev
+                                                if (isFullScreen) {
+                                                    waypoints.getOrNull(prev)?.let { target ->
+                                                        mapViewRef?.controller?.animateTo(GeoPoint(target.latitude, target.longitude))
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.size(25.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronLeft,
+                                                contentDescription = "Previous Point",
+                                                tint = Color(0xFFD6DCE8),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val next = (wp.index + 1) % waypoints.size
+                                                selectedWaypointIndex = next
+                                                if (isFullScreen) {
+                                                    waypoints.getOrNull(next)?.let { target ->
+                                                        mapViewRef?.controller?.animateTo(GeoPoint(target.latitude, target.longitude))
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.size(25.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = "Next Point",
+                                                tint = Color(0xFFD6DCE8),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
                                     if (isEditable && onDeleteWaypointAt != null) {
                                         IconButton(
                                             onClick = {
@@ -691,7 +933,7 @@ fun VelocastMapView(
                                                 selectedWaypointIndex = null
                                                 onDeleteWaypointAt(idxToRemove)
                                             },
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(25.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.DeleteOutline,
@@ -703,7 +945,7 @@ fun VelocastMapView(
                                     }
                                     IconButton(
                                         onClick = { selectedWaypointIndex = null },
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(25.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -715,6 +957,71 @@ fun VelocastMapView(
                                 }
                             }
 
+                            if (colocatedOther != null) {
+                                val otherEta = CyclingMath.formatEtaClock(startTimeMillis, colocatedOther.arrivalMinutesFromStart)
+                                Surface(
+                                    modifier = Modifier.clickable { selectedWaypointIndex = colocatedOther.index },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = RouteBlue.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = "Also at this location: Pt ${colocatedOther.index + 1} (ETA $otherEta) • Tap to switch",
+                                        color = Color(0xFFBAE6FD),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (wp.breakMinutes > 0) {
+                                val departClock = CyclingMath.formatEtaClock(
+                                    startTimeMillis,
+                                    wp.arrivalMinutesFromStart + wp.breakMinutes
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = MeduskoGold.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, MeduskoGold.copy(alpha = 0.65f))
+                                ) {
+                                    Text(
+                                        text = "Break: ${CyclingMath.formatDurationCompact(wp.breakMinutes)} rest here • Departs $departClock",
+                                        color = Color(0xFFFDE68A),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (w != null) {
+                                Text(
+                                    text = "${CyclingMath.formatTemp(w.temperatureF, units)} (Feels ${CyclingMath.formatTemp(w.feelsLikeF, units)}) • ${w.conditionLabel}",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${CyclingMath.formatSpeed(w.windSpeedMph, units)} ${w.windCardinal} (Gusts ${CyclingMath.formatSpeed(w.windGustMph, units)}) • ${wp.windImpact.label}",
+                                    color = impactCol,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Rain ${w.rainChancePercent}% • UV ${w.uvIndex.roundToInt()} (${CyclingMath.uvSeverityLabel(w.uvIndex)}) • Sunset ${w.sunsetTime}",
+                                    color = Color(0xFFCBD5E1),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
                             wp.overlapShiftSummary?.let { shiftNote ->
                                 Text(
                                     text = shiftNote,
@@ -723,6 +1030,71 @@ fun VelocastMapView(
                                     fontWeight = FontWeight.SemiBold,
                                     lineHeight = 13.sp
                                 )
+                            }
+
+                            if (canTakeBreakHere || (wp.hasNearbyCamera && onOpenPointCamera != null)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (canTakeBreakHere) {
+                                        OutlinedButton(
+                                            onClick = { onTakeBreakAtWaypoint?.invoke(wp.index) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(31.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (wp.breakMinutes > 0) MeduskoGold else AccentBlue.copy(alpha = 0.75f)
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.FreeBreakfast,
+                                                contentDescription = null,
+                                                tint = if (wp.breakMinutes > 0) MeduskoGold else AccentBlue,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (wp.breakMinutes > 0) {
+                                                    "Break: ${CyclingMath.formatDurationCompact(wp.breakMinutes)} (Edit)"
+                                                } else {
+                                                    "Take a Break"
+                                                },
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (wp.breakMinutes > 0) Color(0xFFFDE68A) else Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    if (wp.hasNearbyCamera && onOpenPointCamera != null) {
+                                        OutlinedButton(
+                                            onClick = { onOpenPointCamera(wp) },
+                                            modifier = Modifier.height(31.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                            border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.75f))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Videocam,
+                                                contentDescription = null,
+                                                tint = AccentBlue,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Cam",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = AccentBlue
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             if (canCompleteLoopFromFirst) {
@@ -866,14 +1238,42 @@ private fun resolveTileSource(
     }
 }
 
+private data class MarkerArtResult(
+    val drawable: BitmapDrawable,
+    val anchorV: Float
+)
+
 private fun createBikeWaypointMarkerDrawable(
     context: Context,
     pointNumber: Int,
-    impact: WindImpact
-): BitmapDrawable {
+    impact: WindImpact,
+    etaText: String,
+    breakMinutes: Int = 0,
+    isSelected: Boolean = false
+): MarkerArtResult {
     val density = context.resources.displayMetrics.density
-    val sizePx = (38f * density).toInt().coerceAtLeast(48)
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val circleDiameter = 36f * density
+    val circleRadius = 14.8f * density
+
+    val etaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (breakMinutes > 0) AndroidColor.parseColor("#FDE68A") else AndroidColor.WHITE
+        textSize = 8.4f * density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    val textWidth = etaPaint.measureText(etaText)
+    val pillPadH = 5f * density
+    val pillHeight = 13.5f * density
+    val pillWidth = max(circleDiameter, textWidth + pillPadH * 2f)
+
+    val bmpWidth = ceil(max(pillWidth + 6f * density, 44f * density)).toInt().coerceAtLeast(48)
+    val cy = 19.5f * density
+    val cx = bmpWidth * 0.5f
+    val pillTop = cy + circleRadius + 1.5f * density
+    val pillBottom = pillTop + pillHeight
+    val bmpHeight = ceil(pillBottom + 2.5f * density).toInt().coerceAtLeast(52)
+
+    val bmp = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
 
     val strokeColor = when (impact) {
@@ -883,6 +1283,15 @@ private fun createBikeWaypointMarkerDrawable(
         WindImpact.CALM -> AndroidColor.parseColor("#38BDF8")
     }
 
+    if (isSelected) {
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f * density
+        }
+        canvas.drawCircle(cx, cy, circleRadius + 2.6f * density, haloPaint)
+    }
+
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor("#0A1324")
         style = Paint.Style.FILL
@@ -890,43 +1299,41 @@ private fun createBikeWaypointMarkerDrawable(
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = strokeColor
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
+        strokeWidth = 2.5f * density
     }
 
-    val cx = sizePx * 0.5f
-    val cy = sizePx * 0.5f
-    val r = sizePx * 0.42f
-    canvas.drawCircle(cx, cy, r, bgPaint)
-    canvas.drawCircle(cx, cy, r, borderPaint)
+    canvas.drawCircle(cx, cy, circleRadius, bgPaint)
+    canvas.drawCircle(cx, cy, circleRadius, borderPaint)
 
     val bikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor("#F1F5F9")
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 1.75f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    val wy = cy + sizePx * 0.08f
-    val rwX = cx - sizePx * 0.14f
-    val fwX = cx + sizePx * 0.14f
-    val wr = sizePx * 0.09f
+    val wy = cy + circleDiameter * 0.08f
+    val rwX = cx - circleDiameter * 0.14f
+    val fwX = cx + circleDiameter * 0.14f
+    val wr = circleDiameter * 0.09f
     canvas.drawCircle(rwX, wy, wr, bikePaint)
     canvas.drawCircle(fwX, wy, wr, bikePaint)
 
     val frame = Path().apply {
         moveTo(rwX, wy)
-        lineTo(cx - sizePx * 0.02f, wy)
-        lineTo(cx + sizePx * 0.08f, wy - sizePx * 0.13f)
-        lineTo(cx - sizePx * 0.06f, wy - sizePx * 0.13f)
+        lineTo(cx - circleDiameter * 0.02f, wy)
+        lineTo(cx + circleDiameter * 0.08f, wy - circleDiameter * 0.13f)
+        lineTo(cx - circleDiameter * 0.06f, wy - circleDiameter * 0.13f)
         close()
-        moveTo(cx + sizePx * 0.08f, wy - sizePx * 0.15f)
+        moveTo(cx + circleDiameter * 0.08f, wy - circleDiameter * 0.15f)
         lineTo(fwX, wy)
     }
     canvas.drawPath(frame, bikePaint)
 
-    val badgeR = sizePx * 0.20f
-    val bx = sizePx - badgeR - 1f * density
-    val by = badgeR + 1f * density
+    // Point Number Badge (top-right of bike circle)
+    val badgeR = 7.2f * density
+    val bx = cx + circleRadius * 0.74f
+    val by = cy - circleRadius * 0.74f
     val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = strokeColor
         style = Paint.Style.FILL
@@ -935,14 +1342,54 @@ private fun createBikeWaypointMarkerDrawable(
 
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.parseColor("#08111E")
-        textSize = 9.5f * density
+        textSize = 9.0f * density
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     val textY = by - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(pointNumber.toString(), bx, textY, textPaint)
 
-    return BitmapDrawable(context.resources, bmp)
+    // Optional Break Indicator Badge (top-left of bike circle)
+    if (breakMinutes > 0) {
+        val restR = 6.2f * density
+        val rx = cx - circleRadius * 0.74f
+        val ry = cy - circleRadius * 0.74f
+        val restFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#F59E0B")
+            style = Paint.Style.FILL
+        }
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#08111E")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f * density
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawCircle(rx, ry, restR, restFill)
+        canvas.drawLine(rx - 1.7f * density, ry - 2.4f * density, rx - 1.7f * density, ry + 2.4f * density, barPaint)
+        canvas.drawLine(rx + 1.7f * density, ry - 2.4f * density, rx + 1.7f * density, ry + 2.4f * density, barPaint)
+    }
+
+    // Bottom Clock ETA Pill
+    val pillRect = RectF(cx - pillWidth * 0.5f, pillTop, cx + pillWidth * 0.5f, pillBottom)
+    val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isSelected) AndroidColor.parseColor("#F6172554") else AndroidColor.parseColor("#EE0A1324")
+        style = Paint.Style.FILL
+    }
+    val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isSelected) AndroidColor.WHITE else strokeColor
+        style = Paint.Style.STROKE
+        strokeWidth = 1.15f * density
+    }
+    canvas.drawRoundRect(pillRect, 4.8f * density, 4.8f * density, pillBgPaint)
+    canvas.drawRoundRect(pillRect, 4.8f * density, 4.8f * density, pillBorderPaint)
+
+    val etaCenterY = pillRect.centerY() - (etaPaint.descent() + etaPaint.ascent()) / 2f
+    canvas.drawText(etaText, cx, etaCenterY, etaPaint)
+
+    return MarkerArtResult(
+        drawable = BitmapDrawable(context.resources, bmp),
+        anchorV = (cy / bmpHeight.toFloat()).coerceIn(0.1f, 0.9f)
+    )
 }
 
 private fun createCameraMarkerDrawable(context: Context): BitmapDrawable {

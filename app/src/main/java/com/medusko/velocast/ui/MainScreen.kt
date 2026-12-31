@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -53,6 +55,7 @@ import com.medusko.velocast.model.*
 import com.medusko.velocast.model.DisplayMode
 import com.medusko.velocast.ui.components.*
 import com.medusko.velocast.ui.theme.*
+import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -128,6 +131,22 @@ fun MainScreen(
     var showAboutDialog by remember { mutableStateOf(false) }
     var showStravaRoutesDialog by remember { mutableStateOf(false) }
     var showDisplayModeMenu by remember { mutableStateOf(false) }
+    var fullScreenMapRideId by remember { mutableStateOf<String?>(null) }
+    var activeBreakRequest by remember { mutableStateOf<BreakModalRequest?>(null) }
+    var startTimeModalRideId by remember { mutableStateOf<String?>(null) }
+
+    val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(selectedTab, activeSummaryRideId) {
+        if (selectedTab != 1 || activeSummaryRideId == null) {
+            fullScreenMapRideId = null
+        }
+    }
 
     val gpxPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -214,6 +233,7 @@ fun MainScreen(
 
         Scaffold(
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(
@@ -375,7 +395,7 @@ fun MainScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(top = innerPadding.calculateTopPadding())
             ) {
                 when (selectedTab) {
                     0 -> PlanARideTab(
@@ -391,6 +411,7 @@ fun MainScreen(
                         startHourOffset = startHourOffset,
                         customDateLabel = customDateLabel,
                         departureMillis = departureMillis,
+                        nowMillis = nowMillis,
                         showCamerasOnMap = showCamerasOnMap,
                         confirmWaypointDelete = confirmWaypointDelete,
                         isCalculating = isCalculatingRoute,
@@ -457,6 +478,13 @@ fun MainScreen(
                         onSpeedSelected = viewModel::setRiderSpeed,
                         onHourOffsetSelected = viewModel::setStartHourOffset,
                         onCustomDepartureSelected = viewModel::setCustomDeparture,
+                        onOpenBreakPicker = { initialWpIdx ->
+                            activeBreakRequest = BreakModalRequest(
+                                isSavedRide = false,
+                                rideId = null,
+                                initialWaypointIndex = initialWpIdx
+                            )
+                        },
                         onSaveRide = viewModel::requestSavePlannedRide,
                         onOpenCameraModal = { title, lat, lon, weather, initialCam ->
                             viewModel.loadModalCamerasNear(lat, lon)
@@ -476,7 +504,19 @@ fun MainScreen(
                         isDensifying = isDensifying,
                         units = units,
                         pointLayout = savedRidePointLayout,
+                        nowMillis = nowMillis,
                         onSelectRideSummary = viewModel::openSavedRideSummary,
+                        onOpenFullScreenMap = { rideId -> fullScreenMapRideId = rideId },
+                        onOpenBreakPickerForRide = { rideId, initialWpIdx ->
+                            activeBreakRequest = BreakModalRequest(
+                                isSavedRide = true,
+                                rideId = rideId,
+                                initialWaypointIndex = initialWpIdx
+                            )
+                        },
+                        onOpenStartTimePickerForRide = { rideId ->
+                            startTimeModalRideId = rideId
+                        },
                         onStartPlanRide = {
                             viewModel.startNewBlankRide()
                             selectedTab = 0
@@ -536,6 +576,119 @@ fun MainScreen(
                     )
                 }
             }
+        }
+
+        val activeFullScreenRide = remember(fullScreenMapRideId, savedRides) {
+            fullScreenMapRideId?.let { id -> savedRides.firstOrNull { it.id == id } }
+        }
+        if (activeFullScreenRide != null) {
+            FullScreenSavedRideMapOverlay(
+                ride = activeFullScreenRide,
+                mappingOption = mappingOption,
+                mapStyleOption = mapStyleOption,
+                routeCameras = summaryRouteCameras,
+                units = units,
+                nowMillis = nowMillis,
+                onExitFullScreen = { fullScreenMapRideId = null },
+                onMapStyleSelected = viewModel::updateMapStyleOption,
+                onOpenBreakPicker = { initialWpIdx ->
+                    activeBreakRequest = BreakModalRequest(
+                        isSavedRide = true,
+                        rideId = activeFullScreenRide.id,
+                        initialWaypointIndex = initialWpIdx
+                    )
+                },
+                onOpenStartTimePicker = {
+                    startTimeModalRideId = activeFullScreenRide.id
+                },
+                onOpenPointCamera = { title, lat, lon, weather, initialCam ->
+                    viewModel.loadModalCamerasNear(lat, lon)
+                    activeCameraDialogTitle = title
+                    activeCameraDialogWeather = weather
+                    activeCameraInitialSelection = initialCam
+                }
+            )
+        }
+    }
+
+    activeBreakRequest?.let { req ->
+        if (req.isSavedRide && req.rideId != null) {
+            val targetRide = savedRides.firstOrNull { it.id == req.rideId }
+            if (targetRide != null && targetRide.waypoints.isNotEmpty()) {
+                TakeABreakDialog(
+                    waypoints = targetRide.waypoints,
+                    initialWaypointIndex = req.initialWaypointIndex,
+                    startTimeMillis = targetRide.effectiveStartMillis(nowMillis),
+                    estimatedRidingMinutes = targetRide.estimatedMinutes,
+                    avgSpeedMph = targetRide.averageSpeedMph,
+                    totalDistanceMiles = targetRide.totalDistanceMiles,
+                    nowMillis = nowMillis,
+                    units = units,
+                    onApplyBreak = { wpIdx, mins ->
+                        viewModel.setSavedRideWaypointBreak(targetRide.id, wpIdx, mins)
+                        activeBreakRequest = null
+                    },
+                    onClearAllBreaks = if (targetRide.waypoints.any { it.breakMinutes > 0 }) {
+                        {
+                            viewModel.clearSavedRideBreaks(targetRide.id)
+                            activeBreakRequest = null
+                        }
+                    } else null,
+                    onDismiss = { activeBreakRequest = null }
+                )
+            } else {
+                activeBreakRequest = null
+            }
+        } else if (plannedWaypoints.isNotEmpty()) {
+            val effectivePlanStart = if (customDateLabel == null && startHourOffset == 0) {
+                nowMillis
+            } else {
+                departureMillis
+            }
+            TakeABreakDialog(
+                waypoints = plannedWaypoints,
+                initialWaypointIndex = req.initialWaypointIndex,
+                startTimeMillis = effectivePlanStart,
+                estimatedRidingMinutes = plannedDurationMinutes,
+                avgSpeedMph = riderSpeedMph,
+                totalDistanceMiles = plannedDistanceMiles,
+                nowMillis = nowMillis,
+                units = units,
+                onApplyBreak = { wpIdx, mins ->
+                    viewModel.setPlannedWaypointBreak(wpIdx, mins)
+                    activeBreakRequest = null
+                },
+                onClearAllBreaks = if (plannedWaypoints.any { it.breakMinutes > 0 }) {
+                    {
+                        viewModel.clearPlannedBreaks()
+                        activeBreakRequest = null
+                    }
+                } else null,
+                onDismiss = { activeBreakRequest = null }
+            )
+        } else {
+            activeBreakRequest = null
+        }
+    }
+
+    startTimeModalRideId?.let { rideId ->
+        val targetRide = savedRides.firstOrNull { it.id == rideId }
+        if (targetRide != null) {
+            SavedRideStartTimeDialog(
+                ride = targetRide,
+                nowMillis = nowMillis,
+                onSelectOffsetHours = { hr ->
+                    viewModel.setSavedRideDepartureOffset(rideId, hr)
+                    startTimeModalRideId = null
+                },
+                onSelectCustomDeparture = { epochDay, hour, minute ->
+                    viewModel.setSavedRideCustomDeparture(rideId, epochDay, hour, minute)
+                    startTimeModalRideId = null
+                },
+                onDismiss = { startTimeModalRideId = null }
+            )
+        } else {
+            startTimeModalRideId = null
         }
     }
 
@@ -669,6 +822,7 @@ private fun PlanARideTab(
     startHourOffset: Int,
     customDateLabel: String?,
     departureMillis: Long,
+    nowMillis: Long,
     showCamerasOnMap: Boolean,
     confirmWaypointDelete: Boolean,
     isCalculating: Boolean,
@@ -706,6 +860,7 @@ private fun PlanARideTab(
     onSpeedSelected: (Double) -> Unit,
     onHourOffsetSelected: (Int) -> Unit,
     onCustomDepartureSelected: (Long, Int, Int) -> Unit,
+    onOpenBreakPicker: (Int?) -> Unit,
     onSaveRide: (String) -> Unit,
     onOpenCameraModal: (String, Double, Double, WeatherSnapshot?, PublicCameraFeed?) -> Unit
 ) {
@@ -720,6 +875,12 @@ private fun PlanARideTab(
     var pendingReplaceAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val hasAnyCameraWithin5Mi = camerasNearRoute.isNotEmpty()
+    val effectivePlanStartMillis = if (customDateLabel == null && startHourOffset == 0) {
+        nowMillis
+    } else {
+        departureMillis
+    }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val requestDeleteWaypoint: (Int) -> Unit = { idx ->
         if (confirmWaypointDelete) {
@@ -740,10 +901,9 @@ private fun PlanARideTab(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 8.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = navBarBottom + 8.dp)
     ) {
         // Top Navigation / Editing Banner
         item {
@@ -823,7 +983,7 @@ private fun PlanARideTab(
             }
         }
 
-        // 1. Interactive Blue-Route Map (+/- zoom at bottom-right, (i) info at bottom-left, drag & loop)
+        // 1. Interactive Blue-Route Map (+/- zoom at bottom-right, (i) info at bottom-left, drag & loop, ETA pills)
         item {
             VelocastMapView(
                 mappingOption = mappingOption,
@@ -833,6 +993,7 @@ private fun PlanARideTab(
                 cameras = camerasNearRoute,
                 showCamerasOnMap = showCamerasOnMap && hasAnyCameraWithin5Mi,
                 units = units,
+                startTimeMillis = effectivePlanStartMillis,
                 isEditable = true,
                 initialCenterLatLon = userGpsLatLon,
                 onMapStyleSelected = onMapStyleSelected,
@@ -840,6 +1001,10 @@ private fun PlanARideTab(
                 onWaypointDragged = onWaypointDragged,
                 onUseFirstPointAsLast = onUseFirstPointAsLast,
                 onDeleteWaypointAt = requestDeleteWaypoint,
+                onTakeBreakAtWaypoint = if (waypoints.size >= 2) { idx -> onOpenBreakPicker(idx) } else null,
+                onOpenPointCamera = { wp ->
+                    onOpenCameraModal(wp.label, wp.latitude, wp.longitude, wp.weather, null)
+                },
                 onCameraMarkerSelected = { cam ->
                     onOpenCameraModal(
                         cam.title,
@@ -861,7 +1026,10 @@ private fun PlanARideTab(
                     totalDistanceMiles = totalDistanceMiles,
                     estimatedMinutes = estimatedMinutes,
                     isLoopCompleted = isLoopCompleted,
-                    units = units
+                    units = units,
+                    startTimeMillis = effectivePlanStartMillis,
+                    nowMillis = nowMillis,
+                    onOpenBreakDialog = if (waypoints.size >= 2) onOpenBreakPicker else null
                 )
             }
         }
@@ -1133,14 +1301,48 @@ private fun PlanARideTab(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Find Points In Between (when planning or editing) + Import Route (ONLY when starting a new ride)
+                    // Find Points In Between + Take a Break + Import Route (ONLY when starting a new ride)
                     val canImportRoute = editingRideName == null
                     val canAddMidpoints = waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS
-                    if (canAddMidpoints || canImportRoute) {
+                    val canScheduleBreak = waypoints.size >= 2
+                    val plannedRestMinutes = CyclingMath.totalRestMinutes(waypoints)
+                    if (canAddMidpoints || canImportRoute || canScheduleBreak) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (canScheduleBreak) {
+                                OutlinedButton(
+                                    onClick = { onOpenBreakPicker(null) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
+                                    border = if (plannedRestMinutes > 0) {
+                                        BorderStroke(1.dp, MeduskoGold)
+                                    } else {
+                                        ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FreeBreakfast,
+                                        contentDescription = null,
+                                        tint = if (plannedRestMinutes > 0) MeduskoGold else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (plannedRestMinutes > 0) {
+                                            "Break (${CyclingMath.formatDurationCompact(plannedRestMinutes)})"
+                                        } else {
+                                            "Take a Break"
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
                             if (canAddMidpoints) {
                                 OutlinedButton(
                                     onClick = onDensifyMidpoints,
@@ -1159,7 +1361,7 @@ private fun PlanARideTab(
                                         Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
                                     }
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Add Midpoints", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Midpoints", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
 
@@ -1171,9 +1373,9 @@ private fun PlanARideTab(
                                     contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp)
                                 ) {
                                     Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        if (canAddMidpoints) "Import GPX/Strava" else "Import Route (GPX / Strava)",
+                                        if (canAddMidpoints || canScheduleBreak) "Import" else "Import Route (GPX / Strava)",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
@@ -1565,7 +1767,11 @@ private fun RouteForecastSummaryCard(
     totalDistanceMiles: Double,
     estimatedMinutes: Int,
     isLoopCompleted: Boolean,
-    units: UnitPreferences
+    units: UnitPreferences,
+    startTimeMillis: Long = System.currentTimeMillis(),
+    nowMillis: Long = System.currentTimeMillis(),
+    onOpenBreakDialog: ((Int?) -> Unit)? = null,
+    onOpenStartTimeDialog: (() -> Unit)? = null
 ) {
     val temps = waypoints.mapNotNull { it.weather?.temperatureF }
     val minTemp = temps.minOrNull() ?: 58.0
@@ -1575,6 +1781,15 @@ private fun RouteForecastSummaryCard(
         CyclingMath.computeAscentDescent(waypoints, elevationProfile)
     }
     val overlapShifts = waypoints.drop(1).mapNotNull { it.overlapShiftSummary }
+    val breakStops = remember(waypoints) { waypoints.filter { it.breakMinutes > 0 } }
+    val scheduleLine = remember(startTimeMillis, estimatedMinutes, waypoints, nowMillis) {
+        CyclingMath.formatRideScheduleSummary(
+            startTimeMillis = startTimeMillis,
+            estimatedRidingMinutes = estimatedMinutes,
+            waypoints = waypoints,
+            nowMillis = nowMillis
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1638,6 +1853,98 @@ private fun RouteForecastSummaryCard(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+
+            // Ride Start Time, Rough End Time, and Resting Duration in Parentheses
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = BorderStroke(
+                    1.dp,
+                    if (breakStops.isNotEmpty()) MeduskoGold.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = if (breakStops.isNotEmpty()) MeduskoGold else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = scheduleLine,
+                            fontSize = 11.sp,
+                            lineHeight = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (onOpenStartTimeDialog != null) {
+                        Surface(
+                            modifier = Modifier.clickable { onOpenStartTimeDialog() },
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "Start Time",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (breakStops.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    breakStops.forEach { stop ->
+                        Surface(
+                            modifier = Modifier.clickable(enabled = onOpenBreakDialog != null) {
+                                onOpenBreakDialog?.invoke(stop.index)
+                            },
+                            shape = RoundedCornerShape(7.dp),
+                            color = MeduskoGold.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MeduskoGold.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FreeBreakfast,
+                                    contentDescription = null,
+                                    tint = MeduskoGold,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "Pt ${stop.index + 1} Break: ${CyclingMath.formatDurationCompact(stop.breakMinutes)}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Elevation Gain & Loss interjected directly below the mile / minute line
@@ -1716,7 +2023,11 @@ private fun SavedRidesTab(
     isDensifying: Boolean,
     units: UnitPreferences,
     pointLayout: SavedRidePointLayout,
+    nowMillis: Long,
     onSelectRideSummary: (String?) -> Unit,
+    onOpenFullScreenMap: (String) -> Unit,
+    onOpenBreakPickerForRide: (String, Int?) -> Unit,
+    onOpenStartTimePickerForRide: (String) -> Unit,
     onStartPlanRide: () -> Unit,
     onMapStyleSelected: (MapStyleOption) -> Unit,
     onEditRideInPlanner: (SavedRide) -> Unit,
@@ -1741,8 +2052,12 @@ private fun SavedRidesTab(
             isRefreshing = isRefreshing,
             units = units,
             pointLayout = pointLayout,
+            nowMillis = nowMillis,
             onBackToAllRides = { onSelectRideSummary(null) },
             onMapStyleSelected = onMapStyleSelected,
+            onOpenFullScreenMap = { onOpenFullScreenMap(activeSummaryRide.id) },
+            onOpenBreakPicker = { initialWpIdx -> onOpenBreakPickerForRide(activeSummaryRide.id, initialWpIdx) },
+            onOpenStartTimePicker = { onOpenStartTimePickerForRide(activeSummaryRide.id) },
             onEditRoute = { onEditRideInPlanner(activeSummaryRide) },
             onDeleteRide = { onDeleteRide(activeSummaryRide.id) },
             onOpenRouteCameras = { onOpenCamerasForRide(activeSummaryRide) },
@@ -1754,9 +2069,7 @@ private fun SavedRidesTab(
     var ridePendingDelete by remember { mutableStateOf<SavedRide?>(null) }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding()
+        modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
             modifier = Modifier
@@ -1904,6 +2217,23 @@ private fun SavedRidesTab(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(top = 3.dp)
                             )
+                            Text(
+                                text = CyclingMath.formatRideScheduleSummary(
+                                    startTimeMillis = ride.effectiveStartMillis(nowMillis),
+                                    estimatedRidingMinutes = ride.estimatedMinutes,
+                                    waypoints = ride.waypoints,
+                                    nowMillis = nowMillis
+                                ),
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (CyclingMath.totalRestMinutes(ride.waypoints) > 0) {
+                                    MeduskoGold
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
                             // Ascent / Descent line interjected directly below mile / minute line!
                             if (ascentDescent.maxElevationFeet > 0) {
                                 Text(
@@ -2010,7 +2340,7 @@ private fun SavedRidesTab(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
-                            Icon(Icons.Default.ShowChart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("View Summary", fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
                         }
@@ -2062,7 +2392,8 @@ private fun SavedRidesTab(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Button(
                     onClick = onStartPlanRide,
@@ -2126,8 +2457,12 @@ private fun FullSavedRideSummaryView(
     isRefreshing: Boolean,
     units: UnitPreferences,
     pointLayout: SavedRidePointLayout,
+    nowMillis: Long,
     onBackToAllRides: () -> Unit,
     onMapStyleSelected: (MapStyleOption) -> Unit,
+    onOpenFullScreenMap: () -> Unit,
+    onOpenBreakPicker: (Int?) -> Unit,
+    onOpenStartTimePicker: () -> Unit,
     onEditRoute: () -> Unit,
     onDeleteRide: () -> Unit,
     onOpenRouteCameras: () -> Unit,
@@ -2136,14 +2471,16 @@ private fun FullSavedRideSummaryView(
     var showMapCameras by remember(ride.id) { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hasAnyCameraWithin5Mi = routeCameras.isNotEmpty() || ride.waypoints.any { it.hasNearbyCamera }
+    val rideStartMillis = ride.effectiveStartMillis(nowMillis)
+    val totalRestMinutes = CyclingMath.totalRestMinutes(ride.waypoints)
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = navBarBottom + 8.dp)
     ) {
         // Top Header Bar: Back to Saved Routes + Edit Route + Delete
         item {
@@ -2255,12 +2592,16 @@ private fun FullSavedRideSummaryView(
                     totalDistanceMiles = ride.totalDistanceMiles,
                     estimatedMinutes = ride.estimatedMinutes,
                     isLoopCompleted = ride.isLoopCompleted,
-                    units = units
+                    units = units,
+                    startTimeMillis = rideStartMillis,
+                    nowMillis = nowMillis,
+                    onOpenBreakDialog = if (ride.waypoints.size >= 2) onOpenBreakPicker else null,
+                    onOpenStartTimeDialog = onOpenStartTimePicker
                 )
             }
         }
 
-        // Read-Only Blue-Route Map of the Saved Ride
+        // Read-Only Blue-Route Map of the Saved Ride (with ETA pills, tappable points, and Full Screen expand button)
         item {
             VelocastMapView(
                 mappingOption = mappingOption,
@@ -2270,9 +2611,15 @@ private fun FullSavedRideSummaryView(
                 cameras = routeCameras,
                 showCamerasOnMap = showMapCameras && hasAnyCameraWithin5Mi,
                 units = units,
+                startTimeMillis = rideStartMillis,
                 isEditable = false,
-                fitBoundsKey = "${ride.id}_${ride.updatedAtMillis}_${ride.waypoints.size}",
+                fitBoundsKey = "${ride.id}_${ride.waypoints.size}",
                 onMapStyleSelected = onMapStyleSelected,
+                onTakeBreakAtWaypoint = if (ride.waypoints.size >= 2) { idx -> onOpenBreakPicker(idx) } else null,
+                onOpenFullScreen = onOpenFullScreenMap,
+                onOpenPointCamera = { wp ->
+                    onOpenPointCamera(wp.label, wp.latitude, wp.longitude, wp.weather, null)
+                },
                 onCameraMarkerSelected = { cam ->
                     onOpenPointCamera(
                         cam.title,
@@ -2285,26 +2632,79 @@ private fun FullSavedRideSummaryView(
             )
         }
 
-        // Ride Summary Action: Route Cameras (<5 mi check); Add Midpoints moved exclusively to Edit/Plan mode
+        // Ride Summary Actions: Full Screen Map + Take a Break + Route Cams (<5 mi)
         item {
-            OutlinedButton(
-                onClick = {
-                    showMapCameras = true
-                    onOpenRouteCameras()
-                },
-                enabled = hasAnyCameraWithin5Mi,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (hasAnyCameraWithin5Mi) "Route Cams (<5 mi)" else "No Cams Within 5 Miles",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
+                OutlinedButton(
+                    onClick = onOpenFullScreenMap,
+                    modifier = Modifier.weight(1.05f),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Full Map",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onOpenBreakPicker(null) },
+                    enabled = ride.waypoints.size >= 2,
+                    modifier = Modifier.weight(1.15f),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    border = if (totalRestMinutes > 0) {
+                        BorderStroke(1.dp, MeduskoGold)
+                    } else {
+                        ButtonDefaults.outlinedButtonBorder(enabled = ride.waypoints.size >= 2)
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FreeBreakfast,
+                        contentDescription = null,
+                        tint = if (totalRestMinutes > 0) MeduskoGold else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (totalRestMinutes > 0) {
+                            "Break (${CyclingMath.formatDurationCompact(totalRestMinutes)})"
+                        } else {
+                            "Take a Break"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        showMapCameras = true
+                        onOpenRouteCameras()
+                    },
+                    enabled = hasAnyCameraWithin5Mi,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (hasAnyCameraWithin5Mi) "Cams <5mi" else "No Cams",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -2316,12 +2716,13 @@ private fun FullSavedRideSummaryView(
                     elevationProfile = ride.elevationProfile,
                     totalDistanceMiles = ride.totalDistanceMiles,
                     units = units,
+                    startTimeMillis = rideStartMillis,
                     renderKey = ride.updatedAtMillis
                 )
             }
         }
 
-        // Read-Only Point-by-Point Arrival Breakdown (no edit arrows or delete icons)
+        // Read-Only Point-by-Point Arrival Breakdown (with clock ETA & per-stop break trigger)
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -2347,8 +2748,13 @@ private fun FullSavedRideSummaryView(
                             ride.waypoints.forEachIndexed { idx, wp ->
                                 ReadOnlyWaypointRow(
                                     index = idx,
+                                    totalWaypoints = ride.waypoints.size,
                                     wp = wp,
+                                    startTimeMillis = rideStartMillis,
                                     units = units,
+                                    onTakeBreak = if (idx < ride.waypoints.lastIndex) {
+                                        { onOpenBreakPicker(idx) }
+                                    } else null,
                                     onOpenPointCamera = {
                                         onOpenPointCamera(wp.label, wp.latitude, wp.longitude, wp.weather, null)
                                     }
@@ -2365,8 +2771,13 @@ private fun FullSavedRideSummaryView(
                             ride.waypoints.forEachIndexed { idx, wp ->
                                 ReadOnlyWaypointCard(
                                     index = idx,
+                                    totalWaypoints = ride.waypoints.size,
                                     wp = wp,
+                                    startTimeMillis = rideStartMillis,
                                     units = units,
+                                    onTakeBreak = if (idx < ride.waypoints.lastIndex) {
+                                        { onOpenBreakPicker(idx) }
+                                    } else null,
                                     onOpenPointCamera = {
                                         onOpenPointCamera(wp.label, wp.latitude, wp.longitude, wp.weather, null)
                                     }
@@ -2406,8 +2817,11 @@ private fun FullSavedRideSummaryView(
 @Composable
 private fun ReadOnlyWaypointRow(
     index: Int,
+    totalWaypoints: Int,
     wp: RouteWaypoint,
+    startTimeMillis: Long,
     units: UnitPreferences,
+    onTakeBreak: (() -> Unit)?,
     onOpenPointCamera: () -> Unit
 ) {
     val w = wp.weather
@@ -2418,6 +2832,7 @@ private fun ReadOnlyWaypointRow(
         WindImpact.CALM -> AccentBlue
     }
     val elev = if (wp.elevationFeet > 0) wp.elevationFeet else (w?.elevationFeet ?: 0)
+    val etaClock = CyclingMath.formatEtaClock(startTimeMillis, wp.arrivalMinutesFromStart)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -2460,10 +2875,49 @@ private fun ReadOnlyWaypointRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)} • ${wp.etaLabel} • Elev ${CyclingMath.formatElevation(elev, units)}",
+                        text = "ETA $etaClock (${wp.etaLabel}) • ${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)} • Elev ${CyclingMath.formatElevation(elev, units)}",
                         fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                if (onTakeBreak != null && index < totalWaypoints - 1) {
+                    Surface(
+                        modifier = Modifier.clickable { onTakeBreak() },
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (wp.breakMinutes > 0) MeduskoGold.copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (wp.breakMinutes > 0) MeduskoGold
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FreeBreakfast,
+                                contentDescription = null,
+                                tint = if (wp.breakMinutes > 0) MeduskoGold
+                                else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = if (wp.breakMinutes > 0) {
+                                    "+${CyclingMath.formatDurationCompact(wp.breakMinutes)}"
+                                } else {
+                                    "Break"
+                                },
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (wp.breakMinutes > 0) MeduskoGold
+                                else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
 
                 // 2c: Disabled camera button when no cameras within 5 miles!
@@ -2501,6 +2955,19 @@ private fun ReadOnlyWaypointRow(
                 }
             }
 
+            if (wp.breakMinutes > 0) {
+                val departClock = CyclingMath.formatEtaClock(
+                    startTimeMillis,
+                    wp.arrivalMinutesFromStart + wp.breakMinutes
+                )
+                Text(
+                    text = "Resting ${CyclingMath.formatDurationCompact(wp.breakMinutes)} here • Departs $departClock",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MeduskoGold
+                )
+            }
+
             if (w != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2536,8 +3003,11 @@ private fun ReadOnlyWaypointRow(
 @Composable
 private fun ReadOnlyWaypointCard(
     index: Int,
+    totalWaypoints: Int,
     wp: RouteWaypoint,
+    startTimeMillis: Long,
     units: UnitPreferences,
+    onTakeBreak: (() -> Unit)?,
     onOpenPointCamera: () -> Unit
 ) {
     val w = wp.weather
@@ -2548,6 +3018,7 @@ private fun ReadOnlyWaypointCard(
         WindImpact.CALM -> AccentBlue
     }
     val elev = if (wp.elevationFeet > 0) wp.elevationFeet else (w?.elevationFeet ?: 0)
+    val etaClock = CyclingMath.formatEtaClock(startTimeMillis, wp.arrivalMinutesFromStart)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -2556,7 +3027,7 @@ private fun ReadOnlyWaypointCard(
     ) {
         Column(
             modifier = Modifier
-                .width(178.dp)
+                .width(188.dp)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -2569,9 +3040,16 @@ private fun ReadOnlyWaypointCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)} • Elev ${CyclingMath.formatElevation(elev, units)}",
+                text = "ETA $etaClock (${wp.etaLabel}) • ${CyclingMath.formatDistance(wp.distanceFromStartMiles, units)}",
                 fontSize = 10.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = "Elev ${CyclingMath.formatElevation(elev, units)}" +
+                    if (wp.breakMinutes > 0) " • Break +${CyclingMath.formatDurationCompact(wp.breakMinutes)}" else "",
+                fontSize = 10.sp,
+                color = if (wp.breakMinutes > 0) MeduskoGold else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
             if (w != null) {
@@ -2590,21 +3068,696 @@ private fun ReadOnlyWaypointCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${wp.etaLabel} • ${wp.windImpact.label}",
+                    text = wp.windImpact.label,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = dotColor
                 )
-                Text(
-                    text = if (wp.hasNearbyCamera) "Cam" else "No Cam",
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (wp.hasNearbyCamera) AccentBlue
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.clickable(enabled = wp.hasNearbyCamera) { onOpenPointCamera() }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onTakeBreak != null && index < totalWaypoints - 1) {
+                        Text(
+                            text = if (wp.breakMinutes > 0) "Edit Break" else "+Break",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (wp.breakMinutes > 0) MeduskoGold else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onTakeBreak() }
+                        )
+                    }
+                    Text(
+                        text = if (wp.hasNearbyCamera) "Cam" else "No Cam",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (wp.hasNearbyCamera) AccentBlue
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.clickable(enabled = wp.hasNearbyCamera) { onOpenPointCamera() }
+                    )
+                }
             }
         }
+    }
+}
+
+private data class BreakModalRequest(
+    val isSavedRide: Boolean,
+    val rideId: String?,
+    val initialWaypointIndex: Int?
+)
+
+@Composable
+private fun FullScreenSavedRideMapOverlay(
+    ride: SavedRide,
+    mappingOption: MappingOption,
+    mapStyleOption: MapStyleOption,
+    routeCameras: List<PublicCameraFeed>,
+    units: UnitPreferences,
+    nowMillis: Long,
+    onExitFullScreen: () -> Unit,
+    onMapStyleSelected: (MapStyleOption) -> Unit,
+    onOpenBreakPicker: (Int?) -> Unit,
+    onOpenStartTimePicker: () -> Unit,
+    onOpenPointCamera: (String, Double, Double, WeatherSnapshot?, PublicCameraFeed?) -> Unit
+) {
+    var showMapCameras by remember(ride.id) { mutableStateOf(true) }
+    val hasAnyCameraWithin5Mi = routeCameras.isNotEmpty() || ride.waypoints.any { it.hasNearbyCamera }
+    val rideStartMillis = ride.effectiveStartMillis(nowMillis)
+    val totalRestMinutes = CyclingMath.totalRestMinutes(ride.waypoints)
+    val scheduleSummary = remember(rideStartMillis, ride.estimatedMinutes, ride.waypoints, nowMillis) {
+        CyclingMath.formatRideScheduleSummary(
+            startTimeMillis = rideStartMillis,
+            estimatedRidingMinutes = ride.estimatedMinutes,
+            waypoints = ride.waypoints,
+            nowMillis = nowMillis
+        )
+    }
+
+    BackHandler {
+        onExitFullScreen()
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        VelocastMapView(
+            mappingOption = mappingOption,
+            mapStyleOption = mapStyleOption,
+            waypoints = ride.waypoints,
+            routeGeometry = ride.routeGeometry,
+            cameras = routeCameras,
+            showCamerasOnMap = showMapCameras && hasAnyCameraWithin5Mi,
+            units = units,
+            startTimeMillis = rideStartMillis,
+            isEditable = false,
+            isFullScreen = true,
+            topHudExtraPadding = 72.dp,
+            fitBoundsKey = "fullscreen_${ride.id}_${ride.waypoints.size}",
+            onMapStyleSelected = onMapStyleSelected,
+            onTakeBreakAtWaypoint = if (ride.waypoints.size >= 2) { idx -> onOpenBreakPicker(idx) } else null,
+            onOpenPointCamera = { wp ->
+                onOpenPointCamera(wp.label, wp.latitude, wp.longitude, wp.weather, null)
+            },
+            onCameraMarkerSelected = { cam ->
+                onOpenPointCamera(
+                    cam.title,
+                    cam.latitude,
+                    cam.longitude,
+                    ride.waypoints.firstOrNull()?.weather,
+                    cam
+                )
+            }
+        )
+
+        // Floating Full-Screen Top Header Bar
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(13.dp),
+            color = Color(0xF00B1220),
+            border = BorderStroke(1.dp, Color(0xFF2D3952))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.clickable { onExitFullScreen() },
+                    shape = RoundedCornerShape(9.dp),
+                    color = Color(0xFF17233A),
+                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FullscreenExit,
+                            contentDescription = "Exit Full Screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Exit",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenStartTimePicker() }
+                ) {
+                    Text(
+                        text = ride.name,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = scheduleSummary,
+                        fontSize = 10.sp,
+                        lineHeight = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (totalRestMinutes > 0) Color(0xFFFDE68A) else Color(0xFF93C5FD),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (ride.waypoints.size >= 2) {
+                    Surface(
+                        modifier = Modifier.clickable { onOpenBreakPicker(null) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (totalRestMinutes > 0) MeduskoGold.copy(alpha = 0.22f) else Color(0xFF17233A),
+                        border = BorderStroke(
+                            1.dp,
+                            if (totalRestMinutes > 0) MeduskoGold else Color(0xFF334360)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FreeBreakfast,
+                                contentDescription = "Take a Break",
+                                tint = if (totalRestMinutes > 0) MeduskoGold else AccentBlue,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (totalRestMinutes > 0) {
+                                    "+${CyclingMath.formatDurationCompact(totalRestMinutes)}"
+                                } else {
+                                    "Break"
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (totalRestMinutes > 0) Color(0xFFFDE68A) else Color.White
+                            )
+                        }
+                    }
+                }
+
+                if (hasAnyCameraWithin5Mi) {
+                    Surface(
+                        modifier = Modifier.clickable { showMapCameras = !showMapCameras },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (showMapCameras) AccentBlue.copy(alpha = 0.2f) else Color(0xFF17233A),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showMapCameras) AccentBlue else Color(0xFF334360)
+                        )
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Toggle Cameras",
+                                tint = if (showMapCameras) AccentBlue else Color(0xFF9CA6BA),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TakeABreakDialog(
+    waypoints: List<RouteWaypoint>,
+    initialWaypointIndex: Int?,
+    startTimeMillis: Long,
+    estimatedRidingMinutes: Int,
+    avgSpeedMph: Double,
+    totalDistanceMiles: Double,
+    nowMillis: Long,
+    units: UnitPreferences,
+    onApplyBreak: (waypointIndex: Int, breakMinutes: Int) -> Unit,
+    onClearAllBreaks: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    val maxStopIdx = (waypoints.lastIndex - 1).coerceAtLeast(0)
+    val defaultStopIdx = remember(waypoints, initialWaypointIndex) {
+        when {
+            initialWaypointIndex != null && initialWaypointIndex in 0..maxStopIdx -> initialWaypointIndex
+            waypoints.any { it.index <= maxStopIdx && it.breakMinutes > 0 } -> {
+                waypoints.first { it.index <= maxStopIdx && it.breakMinutes > 0 }.index
+            }
+            waypoints.size >= 3 -> (waypoints.size / 2).coerceIn(1, maxStopIdx)
+            else -> 0
+        }
+    }
+
+    var selectedStopIndex by remember(defaultStopIdx) { mutableIntStateOf(defaultStopIdx) }
+    var selectedMinutes by remember(selectedStopIndex, waypoints) {
+        val currentBreak = waypoints.getOrNull(selectedStopIndex)?.breakMinutes ?: 0
+        mutableIntStateOf(if (currentBreak > 0) currentBreak else 15)
+    }
+
+    val previewWaypoints = remember(waypoints, selectedStopIndex, selectedMinutes, avgSpeedMph, totalDistanceMiles) {
+        val draft = waypoints.mapIndexed { idx, wp ->
+            if (idx == selectedStopIndex) wp.copy(breakMinutes = selectedMinutes.coerceAtLeast(0)) else wp
+        }
+        CyclingMath.applyWaypointTiming(
+            waypoints = draft,
+            avgSpeedMph = avgSpeedMph,
+            totalDistanceMiles = totalDistanceMiles
+        )
+    }
+    val selectedPreviewWp = previewWaypoints.getOrNull(selectedStopIndex)
+    val previewSchedule = remember(startTimeMillis, estimatedRidingMinutes, previewWaypoints, nowMillis) {
+        CyclingMath.formatRideScheduleSummary(
+            startTimeMillis = startTimeMillis,
+            estimatedRidingMinutes = estimatedRidingMinutes,
+            waypoints = previewWaypoints,
+            nowMillis = nowMillis
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Take a Break",
+                fontWeight = FontWeight.Black,
+                fontSize = 17.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Choose a stop and how long to rest. Your break duration is added to all remaining spots along the route.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 15.sp
+                )
+
+                Text(
+                    text = "BREAK STOP",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 0.6.sp
+                )
+
+                val stopListState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = (defaultStopIdx - 1).coerceAtLeast(0)
+                )
+
+                LazyColumn(
+                    state = stopListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 150.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val eligibleStops = waypoints.filter { it.index <= maxStopIdx }
+                    items(eligibleStops, key = { it.index }) { stop ->
+                        val isSelected = stop.index == selectedStopIndex
+                        val stopEta = CyclingMath.formatEtaClock(startTimeMillis, stop.arrivalMinutesFromStart)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedStopIndex = stop.index
+                                    selectedMinutes = if (stop.breakMinutes > 0) stop.breakMinutes else 15
+                                },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Pt ${stop.index + 1}: ${stop.label}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${CyclingMath.formatDistance(stop.distanceFromStartMiles, units)} • ETA $stopEta",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (stop.breakMinutes > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MeduskoGold.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "+${CyclingMath.formatDurationCompact(stop.breakMinutes)}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = MeduskoGold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "BREAK DURATION",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 0.6.sp
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val presets = listOf(0, 10, 15, 20, 30, 45, 60, 90, 120)
+                    presets.forEach { mins ->
+                        val chipSelected = selectedMinutes == mins
+                        val label = if (mins == 0) "None" else CyclingMath.formatDurationCompact(mins)
+                        Surface(
+                            modifier = Modifier.clickable { selectedMinutes = mins },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (chipSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (chipSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (chipSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OutlinedButton(
+                        onClick = { selectedMinutes = (selectedMinutes - 5).coerceAtLeast(0) },
+                        enabled = selectedMinutes > 0,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("-5m", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Text(
+                        text = if (selectedMinutes == 0) {
+                            "No break at Pt ${selectedStopIndex + 1}"
+                        } else {
+                            "${CyclingMath.formatDurationCompact(selectedMinutes)} break at Pt ${selectedStopIndex + 1}"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    OutlinedButton(
+                        onClick = { selectedMinutes = (selectedMinutes + 5).coerceAtMost(8 * 60) },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("+5m", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (selectedPreviewWp != null) {
+                            val arriveStr = CyclingMath.formatEtaClock(
+                                startTimeMillis,
+                                selectedPreviewWp.arrivalMinutesFromStart
+                            )
+                            val departStr = CyclingMath.formatEtaClock(
+                                startTimeMillis,
+                                selectedPreviewWp.arrivalMinutesFromStart + selectedMinutes
+                            )
+                            val remainingCount = (waypoints.lastIndex - selectedStopIndex).coerceAtLeast(0)
+                            Text(
+                                text = if (selectedMinutes > 0) {
+                                    "Arrive $arriveStr • Depart $departStr (+${CyclingMath.formatDurationCompact(selectedMinutes)} added to next $remainingCount ${if (remainingCount == 1) "spot" else "spots"})"
+                                } else {
+                                    "Arrive $arriveStr • No extra break delay added after Pt ${selectedStopIndex + 1}"
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = previewSchedule,
+                            fontSize = 11.sp,
+                            lineHeight = 14.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (onClearAllBreaks != null) {
+                    TextButton(
+                        onClick = onClearAllBreaks,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = "Clear All Breaks on This Ride",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = HeadwindRed
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApplyBreak(selectedStopIndex, selectedMinutes) }) {
+                Text(
+                    text = if (selectedMinutes == 0) "Save (No Break)" else "Apply Break",
+                    fontWeight = FontWeight.Black
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancel", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SavedRideStartTimeDialog(
+    ride: SavedRide,
+    nowMillis: Long,
+    onSelectOffsetHours: (Int) -> Unit,
+    onSelectCustomDeparture: (Long, Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+    var pickedDateMillis by remember { mutableStateOf<Long?>(null) }
+
+    if (!showDatePicker && !showTimePicker) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Ride Start Time", fontWeight = FontWeight.Black) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Select when this ride starts to update point arrival times, end time, and hourly weather:",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val presets = listOf(
+                            0 to "Now",
+                            1 to "+1h",
+                            2 to "+2h",
+                            4 to "+4h",
+                            24 to "Tomorrow"
+                        )
+                        presets.forEach { (hr, label) ->
+                            FilterChip(
+                                selected = hr == 0 && ride.plannedDepartureMillis == null,
+                                onClick = { onSelectOffsetHours(hr) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp))
+                                },
+                                label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                        FilterChip(
+                            selected = ride.plannedDepartureMillis != null,
+                            onClick = { showDatePicker = true },
+                            leadingIcon = {
+                                Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                            label = { Text("Pick Day & Time", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                    Text(
+                        text = CyclingMath.formatRideScheduleSummary(
+                            startTimeMillis = ride.effectiveStartMillis(nowMillis),
+                            estimatedRidingMinutes = ride.estimatedMinutes,
+                            waypoints = ride.waypoints,
+                            nowMillis = nowMillis
+                        ),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Close", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showDatePicker) {
+        val today = remember { LocalDate.now() }
+        val maxDate = remember { today.plusDays(15) }
+        val todayUtcMillis = remember { today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = todayUtcMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val d = Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                    return !d.isBefore(today) && !d.isAfter(maxDate)
+                }
+
+                override fun isSelectableYear(year: Int): Boolean = year in today.year..maxDate.year
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = onDismiss,
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val picked = datePickerState.selectedDateMillis
+                        if (picked != null) {
+                            pickedDateMillis = picked
+                            showDatePicker = false
+                            showTimePicker = true
+                        }
+                    }
+                ) {
+                    Text("Next", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showTimePicker && pickedDateMillis != null) {
+        val pickedDate = Instant.ofEpochMilli(pickedDateMillis!!).atZone(ZoneOffset.UTC).toLocalDate()
+        val timePickerState = rememberTimePickerState(initialHour = 8, initialMinute = 0, is24Hour = false)
+        val targetZdt = pickedDate.atTime(timePickerState.hour, timePickerState.minute).atZone(ZoneId.systemDefault())
+        val isPast = Duration.between(ZonedDateTime.now(), targetZdt).toMinutes() < 0
+
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Ride Start Time", fontWeight = FontWeight.Black) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TimePicker(state = timePickerState)
+                    if (isPast) {
+                        Text(
+                            text = "That time has already passed.",
+                            color = HeadwindRed,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSelectCustomDeparture(pickedDate.toEpochDay(), timePickerState.hour, timePickerState.minute)
+                    },
+                    enabled = !isPast
+                ) {
+                    Text("Apply", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Cancel", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
@@ -2661,13 +3814,14 @@ private fun OptionsTab(
         onCloseOptions()
     }
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
-        contentPadding = PaddingValues(vertical = 10.dp)
+        contentPadding = PaddingValues(top = 10.dp, bottom = navBarBottom + 10.dp)
     ) {
         item {
             Row(

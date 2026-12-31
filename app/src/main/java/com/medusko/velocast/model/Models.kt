@@ -1,5 +1,8 @@
 package com.medusko.velocast.model
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.*
 
@@ -300,6 +303,8 @@ data class RouteWaypoint(
     val latitude: Double,
     val longitude: Double,
     val distanceFromStartMiles: Double = 0.0,
+    val arrivalMinutesFromStart: Int = 0,
+    val breakMinutes: Int = 0,
     val etaLabel: String = "Start",
     val bearingDeg: Int = 0,
     val elevationFeet: Int = 0,
@@ -323,12 +328,18 @@ data class SavedRide(
     val waypoints: List<RouteWaypoint>,
     val routeGeometry: List<Pair<Double, Double>> = emptyList(),
     val elevationProfile: List<ElevationSample> = emptyList(),
+    val plannedDepartureMillis: Long? = null,
     val importedRoute: Boolean = false,
     val isDemo: Boolean = false,
     val isLoopCompleted: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
-)
+) {
+    fun effectiveStartMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        val planned = plannedDepartureMillis
+        return if (planned != null && planned >= nowMillis - 10 * 60_000L) planned else nowMillis
+    }
+}
 
 data class PublicCameraFeed(
     val id: String,
@@ -555,5 +566,122 @@ object CyclingMath {
         uv < 8.0 -> "High"
         uv < 11.0 -> "Very High"
         else -> "Extreme"
+    }
+
+    fun formatDurationCompact(totalMinutes: Int): String {
+        val mins = totalMinutes.coerceAtLeast(0)
+        return when {
+            mins < 60 -> "${mins}m"
+            mins % 60 == 0 -> "${mins / 60}h"
+            else -> "${mins / 60}h ${mins % 60}m"
+        }
+    }
+
+    fun formatRestParenthetical(restMinutes: Int): String =
+        "(${formatDurationCompact(restMinutes.coerceAtLeast(0))} resting)"
+
+    fun totalRestMinutes(waypoints: List<RouteWaypoint>): Int =
+        waypoints.sumOf { it.breakMinutes.coerceAtLeast(0) }
+
+    fun totalElapsedMinutes(
+        estimatedRidingMinutes: Int,
+        waypoints: List<RouteWaypoint>
+    ): Int {
+        val rest = totalRestMinutes(waypoints)
+        val lastWpTotal = waypoints.lastOrNull()?.let {
+            it.arrivalMinutesFromStart + it.breakMinutes.coerceAtLeast(0)
+        } ?: 0
+        return max(estimatedRidingMinutes.coerceAtLeast(0) + rest, lastWpTotal)
+    }
+
+    fun applyWaypointTiming(
+        waypoints: List<RouteWaypoint>,
+        avgSpeedMph: Double,
+        totalDistanceMiles: Double = 0.0
+    ): List<RouteWaypoint> {
+        if (waypoints.isEmpty()) return emptyList()
+        val safeSpeed = avgSpeedMph.coerceAtLeast(5.0)
+        val totalRideMin = if (totalDistanceMiles > 0.05) {
+            ((totalDistanceMiles / safeSpeed) * 60.0).roundToInt()
+        } else {
+            -1
+        }
+        var cumulativeBreakMinutes = 0
+        return waypoints.mapIndexed { idx, wp ->
+            val rawRidingMinutes = if (idx == 0) {
+                0
+            } else {
+                ((wp.distanceFromStartMiles / safeSpeed) * 60.0).roundToInt()
+            }
+            val ridingMinutes = if (idx == waypoints.lastIndex && idx > 0 && totalRideMin >= 0) {
+                max(rawRidingMinutes, totalRideMin)
+            } else {
+                rawRidingMinutes
+            }
+            val arrivalMinutes = ridingMinutes + cumulativeBreakMinutes
+            val eta = if (idx == 0 && arrivalMinutes == 0) {
+                "Start"
+            } else {
+                "+${formatDurationCompact(arrivalMinutes)}"
+            }
+            val cleanBreak = wp.breakMinutes.coerceAtLeast(0)
+            cumulativeBreakMinutes += cleanBreak
+            wp.copy(
+                index = idx,
+                arrivalMinutesFromStart = arrivalMinutes,
+                breakMinutes = cleanBreak,
+                etaLabel = eta
+            )
+        }
+    }
+
+    fun formatEtaClock(
+        startTimeMillis: Long,
+        offsetMinutes: Int,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val zdt = Instant.ofEpochMilli(startTimeMillis + offsetMinutes.toLong() * 60_000L).atZone(zoneId)
+        return DateTimeFormatter.ofPattern("h:mm a", Locale.US).format(zdt)
+    }
+
+    fun formatEtaBadgeText(
+        startTimeMillis: Long,
+        offsetMinutes: Int,
+        breakMinutes: Int = 0,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val clock = formatEtaClock(startTimeMillis, offsetMinutes, zoneId)
+        return if (breakMinutes > 0) {
+            "$clock +${formatDurationCompact(breakMinutes)}"
+        } else {
+            clock
+        }
+    }
+
+    fun formatRideScheduleSummary(
+        startTimeMillis: Long,
+        estimatedRidingMinutes: Int,
+        waypoints: List<RouteWaypoint>,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val restMinutes = totalRestMinutes(waypoints)
+        val elapsedMinutes = totalElapsedMinutes(estimatedRidingMinutes, waypoints)
+        val startZdt = Instant.ofEpochMilli(startTimeMillis).atZone(zoneId)
+        val endZdt = Instant.ofEpochMilli(startTimeMillis + elapsedMinutes.toLong() * 60_000L).atZone(zoneId)
+        val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+        val clockFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val dayClockFmt = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US)
+        val startStr = if (startZdt.toLocalDate() == nowDate) {
+            clockFmt.format(startZdt)
+        } else {
+            dayClockFmt.format(startZdt)
+        }
+        val endStr = if (endZdt.toLocalDate() == startZdt.toLocalDate()) {
+            clockFmt.format(endZdt)
+        } else {
+            dayClockFmt.format(endZdt)
+        }
+        return "Starts $startStr • Ends ~$endStr ${formatRestParenthetical(restMinutes)}"
     }
 }

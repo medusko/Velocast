@@ -143,17 +143,27 @@ class AppPreferences(context: Context) {
                 } else {
                     rawName
                 }
+                val totalDist = obj.optDouble("totalDistanceMiles", 18.4)
+                val estMinutes = obj.optInt("estimatedMinutes", 74)
+                val avgSpeed = obj.optDouble("averageSpeedMph", 15.0)
+                val plannedDep = if (obj.has("plannedDepartureMillis") && !obj.isNull("plannedDepartureMillis")) {
+                    obj.optLong("plannedDepartureMillis")
+                } else {
+                    null
+                }
                 val wpArr = obj.getJSONArray("waypoints")
-                val waypoints = mutableListOf<RouteWaypoint>()
+                val rawWaypoints = mutableListOf<RouteWaypoint>()
                 for (w in 0 until wpArr.length()) {
                     val wObj = wpArr.getJSONObject(w)
-                    waypoints.add(
+                    rawWaypoints.add(
                         RouteWaypoint(
                             index = wObj.optInt("index", w),
                             label = wObj.getString("label"),
                             latitude = wObj.getDouble("latitude"),
                             longitude = wObj.getDouble("longitude"),
                             distanceFromStartMiles = wObj.optDouble("distanceFromStartMiles", 0.0),
+                            arrivalMinutesFromStart = wObj.optInt("arrivalMinutesFromStart", 0),
+                            breakMinutes = wObj.optInt("breakMinutes", 0),
                             etaLabel = wObj.optString("etaLabel", ""),
                             bearingDeg = wObj.optInt("bearingDeg", 0),
                             elevationFeet = wObj.optInt("elevationFeet", 0),
@@ -161,6 +171,7 @@ class AppPreferences(context: Context) {
                         )
                     )
                 }
+                val waypoints = CyclingMath.applyWaypointTiming(rawWaypoints, avgSpeed, totalDist)
                 val polyStr = obj.optString("routePolyline", "")
                 val routeGeom = if (polyStr.isNotBlank()) {
                     PolylineCodec.decode(polyStr)
@@ -186,12 +197,13 @@ class AppPreferences(context: Context) {
                         name = name,
                         closestPlaceName = obj.optString("closestPlaceName", "Woodside, CA, USA"),
                         region = obj.optString("region", "Custom Cycling Route"),
-                        totalDistanceMiles = obj.optDouble("totalDistanceMiles", 18.4),
-                        estimatedMinutes = obj.optInt("estimatedMinutes", 74),
-                        averageSpeedMph = obj.optDouble("averageSpeedMph", 15.0),
+                        totalDistanceMiles = totalDist,
+                        estimatedMinutes = estMinutes,
+                        averageSpeedMph = avgSpeed,
                         waypoints = waypoints,
                         routeGeometry = routeGeom,
                         elevationProfile = elevProfile,
+                        plannedDepartureMillis = plannedDep,
                         importedRoute = obj.optBoolean("importedRoute", false),
                         isDemo = obj.optBoolean("isDemo", false),
                         isLoopCompleted = obj.optBoolean("isLoopCompleted", false),
@@ -217,6 +229,9 @@ class AppPreferences(context: Context) {
                 put("totalDistanceMiles", r.totalDistanceMiles)
                 put("estimatedMinutes", r.estimatedMinutes)
                 put("averageSpeedMph", r.averageSpeedMph)
+                if (r.plannedDepartureMillis != null) {
+                    put("plannedDepartureMillis", r.plannedDepartureMillis)
+                }
                 put("importedRoute", r.importedRoute)
                 put("isDemo", r.isDemo)
                 put("isLoopCompleted", r.isLoopCompleted)
@@ -246,6 +261,8 @@ class AppPreferences(context: Context) {
                             put("latitude", wp.latitude)
                             put("longitude", wp.longitude)
                             put("distanceFromStartMiles", wp.distanceFromStartMiles)
+                            put("arrivalMinutesFromStart", wp.arrivalMinutesFromStart)
+                            put("breakMinutes", wp.breakMinutes)
                             put("etaLabel", wp.etaLabel)
                             put("bearingDeg", wp.bearingDeg)
                             put("elevationFeet", wp.elevationFeet)
@@ -279,6 +296,7 @@ class AppPreferences(context: Context) {
                         latitude = 37.42907,
                         longitude = -122.25494,
                         distanceFromStartMiles = 0.0,
+                        arrivalMinutesFromStart = 0,
                         etaLabel = "Start",
                         bearingDeg = 158,
                         elevationFeet = 371
@@ -289,6 +307,7 @@ class AppPreferences(context: Context) {
                         latitude = 37.39593,
                         longitude = -122.24647,
                         distanceFromStartMiles = 3.6,
+                        arrivalMinutesFromStart = 14,
                         etaLabel = "+14m",
                         bearingDeg = 195,
                         elevationFeet = 425
@@ -299,6 +318,7 @@ class AppPreferences(context: Context) {
                         latitude = 37.37188,
                         longitude = -122.25255,
                         distanceFromStartMiles = 6.9,
+                        arrivalMinutesFromStart = 28,
                         etaLabel = "+28m",
                         bearingDeg = 315,
                         elevationFeet = 1722
@@ -309,6 +329,7 @@ class AppPreferences(context: Context) {
                         latitude = 37.42495,
                         longitude = -122.31390,
                         distanceFromStartMiles = 12.9,
+                        arrivalMinutesFromStart = 52,
                         etaLabel = "+52m",
                         bearingDeg = 82,
                         elevationFeet = 2018
@@ -319,7 +340,8 @@ class AppPreferences(context: Context) {
                         latitude = 37.42899,
                         longitude = -122.27092,
                         distanceFromStartMiles = 17.5,
-                        etaLabel = "+70m",
+                        arrivalMinutesFromStart = 70,
+                        etaLabel = "+1h 10m",
                         bearingDeg = 92,
                         elevationFeet = 540
                     ),
@@ -329,7 +351,8 @@ class AppPreferences(context: Context) {
                         latitude = 37.42907,
                         longitude = -122.25494,
                         distanceFromStartMiles = 18.6,
-                        etaLabel = "+74m",
+                        arrivalMinutesFromStart = 74,
+                        etaLabel = "+1h 14m",
                         bearingDeg = 95,
                         elevationFeet = 371,
                         overlapsStart = true

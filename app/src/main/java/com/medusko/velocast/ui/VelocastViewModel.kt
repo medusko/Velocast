@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -556,7 +557,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
             val calc = repository.calculateRouteForecast(
                 rawPoints = expanded,
                 avgSpeedMph = target.averageSpeedMph,
-                startHourOffset = 0,
+                startHourOffset = hourOffsetForRide(target),
                 fixedGeometry = if (target.importedRoute && target.routeGeometry.size >= 2) target.routeGeometry else null
             )
             val updatedRide = target.copy(
@@ -606,6 +607,9 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         _editingSavedRideId.value = null
         _isLoopCompleted.value = false
         _showCamerasOnMap.value = false
+        _startHourOffset.value = 0
+        _customDateLabel.value = null
+        _departureMillis.value = System.currentTimeMillis()
         _plannedWaypoints.value = emptyList()
         _routeGeometry.value = emptyList()
         _plannedElevationProfile.value = emptyList()
@@ -616,9 +620,157 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
 
     fun reverseWaypoints() {
         importedGeometry = importedGeometry?.reversed()
-        val reversed = _plannedWaypoints.value.reversed().mapIndexed { idx, wp -> wp.copy(index = idx) }
+        val src = _plannedWaypoints.value.reversed()
+        val reversed = src.mapIndexed { idx, wp ->
+            wp.copy(
+                index = idx,
+                breakMinutes = if (idx == src.lastIndex) 0 else wp.breakMinutes
+            )
+        }
         _plannedWaypoints.value = reversed
         recalculateActiveRoute()
+    }
+
+    fun setPlannedWaypointBreak(waypointIndex: Int, breakMinutes: Int) {
+        val current = _plannedWaypoints.value
+        if (waypointIndex !in current.indices) return
+        val cleanBreak = breakMinutes.coerceIn(0, 8 * 60)
+        val updated = current.mapIndexed { idx, wp ->
+            if (idx == waypointIndex) wp.copy(breakMinutes = cleanBreak) else wp
+        }
+        _plannedWaypoints.value = CyclingMath.applyWaypointTiming(
+            waypoints = updated,
+            avgSpeedMph = _riderSpeedMph.value,
+            totalDistanceMiles = _plannedDistanceMiles.value
+        )
+        recalculateActiveRoute()
+    }
+
+    fun clearPlannedBreaks() {
+        val current = _plannedWaypoints.value
+        if (current.none { it.breakMinutes > 0 }) return
+        val cleared = current.map { it.copy(breakMinutes = 0) }
+        _plannedWaypoints.value = CyclingMath.applyWaypointTiming(
+            waypoints = cleared,
+            avgSpeedMph = _riderSpeedMph.value,
+            totalDistanceMiles = _plannedDistanceMiles.value
+        )
+        recalculateActiveRoute()
+    }
+
+    fun setSavedRideWaypointBreak(rideId: String, waypointIndex: Int, breakMinutes: Int) {
+        val target = _savedRides.value.firstOrNull { it.id == rideId } ?: return
+        if (waypointIndex !in target.waypoints.indices) return
+        val cleanBreak = breakMinutes.coerceIn(0, 8 * 60)
+        val rawUpdated = target.waypoints.mapIndexed { idx, wp ->
+            if (idx == waypointIndex) wp.copy(breakMinutes = cleanBreak) else wp
+        }
+        val timedWaypoints = CyclingMath.applyWaypointTiming(
+            waypoints = rawUpdated,
+            avgSpeedMph = target.averageSpeedMph,
+            totalDistanceMiles = target.totalDistanceMiles
+        )
+        val immediateRide = target.copy(
+            waypoints = timedWaypoints,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val immediateList = _savedRides.value.map { if (it.id == rideId) immediateRide else it }
+        _savedRides.value = immediateList
+        prefs.saveRides(immediateList)
+
+        refreshSingleSavedRideForecast(rideId)
+    }
+
+    fun clearSavedRideBreaks(rideId: String) {
+        val target = _savedRides.value.firstOrNull { it.id == rideId } ?: return
+        if (target.waypoints.none { it.breakMinutes > 0 }) return
+        val rawCleared = target.waypoints.map { it.copy(breakMinutes = 0) }
+        val timedWaypoints = CyclingMath.applyWaypointTiming(
+            waypoints = rawCleared,
+            avgSpeedMph = target.averageSpeedMph,
+            totalDistanceMiles = target.totalDistanceMiles
+        )
+        val immediateRide = target.copy(
+            waypoints = timedWaypoints,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val immediateList = _savedRides.value.map { if (it.id == rideId) immediateRide else it }
+        _savedRides.value = immediateList
+        prefs.saveRides(immediateList)
+
+        refreshSingleSavedRideForecast(rideId)
+    }
+
+    fun setSavedRideDepartureOffset(rideId: String, offsetHours: Int) {
+        val target = _savedRides.value.firstOrNull { it.id == rideId } ?: return
+        val plannedMillis = if (offsetHours <= 0) {
+            null
+        } else {
+            System.currentTimeMillis() + offsetHours * 3_600_000L
+        }
+        val updatedRide = target.copy(
+            plannedDepartureMillis = plannedMillis,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val updatedList = _savedRides.value.map { if (it.id == rideId) updatedRide else it }
+        _savedRides.value = updatedList
+        prefs.saveRides(updatedList)
+        refreshSingleSavedRideForecast(rideId)
+    }
+
+    fun setSavedRideCustomDeparture(rideId: String, epochDay: Long, hour: Int, minute: Int) {
+        val target = _savedRides.value.firstOrNull { it.id == rideId } ?: return
+        val targetZdt = LocalDate.ofEpochDay(epochDay).atTime(hour, minute).atZone(ZoneId.systemDefault())
+        val minutes = Duration.between(ZonedDateTime.now(), targetZdt).toMinutes()
+        if (minutes < 0) return
+        val updatedRide = target.copy(
+            plannedDepartureMillis = targetZdt.toInstant().toEpochMilli(),
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val updatedList = _savedRides.value.map { if (it.id == rideId) updatedRide else it }
+        _savedRides.value = updatedList
+        prefs.saveRides(updatedList)
+        refreshSingleSavedRideForecast(rideId)
+    }
+
+    private fun hourOffsetForRide(ride: SavedRide, nowMillis: Long = System.currentTimeMillis()): Int {
+        val start = ride.effectiveStartMillis(nowMillis)
+        val diffMin = ((start - nowMillis) / 60_000L).coerceAtLeast(0L)
+        return ((diffMin + 30L) / 60L).toInt().coerceIn(0, 16 * 24 - 1)
+    }
+
+    private fun refreshSingleSavedRideForecast(rideId: String) {
+        val rideSnapshot = _savedRides.value.firstOrNull { it.id == rideId } ?: return
+        viewModelScope.launch {
+            _isRefreshingRides.value = true
+            val calc = repository.calculateRouteForecast(
+                rawPoints = rideSnapshot.waypoints,
+                avgSpeedMph = rideSnapshot.averageSpeedMph,
+                startHourOffset = hourOffsetForRide(rideSnapshot),
+                fixedGeometry = if (rideSnapshot.importedRoute && rideSnapshot.routeGeometry.size >= 2) {
+                    rideSnapshot.routeGeometry
+                } else {
+                    null
+                }
+            )
+            val refreshedList = _savedRides.value.map { current ->
+                if (current.id == rideId) {
+                    current.copy(
+                        waypoints = calc.waypoints,
+                        routeGeometry = calc.geometry,
+                        elevationProfile = calc.elevationProfile,
+                        totalDistanceMiles = if (calc.totalDistanceMiles > 0.05) calc.totalDistanceMiles else current.totalDistanceMiles,
+                        estimatedMinutes = if (calc.estimatedMinutes > 0) calc.estimatedMinutes else current.estimatedMinutes,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                } else {
+                    current
+                }
+            }
+            _savedRides.value = refreshedList
+            prefs.saveRides(refreshedList)
+            _isRefreshingRides.value = false
+        }
     }
 
     fun setRiderSpeed(mph: Double) {
@@ -734,6 +886,11 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         val durSnapshot = _plannedDurationMinutes.value
         val speedSnapshot = _riderSpeedMph.value
         val startOffsetSnapshot = _startHourOffset.value
+        val plannedDepartureSnapshot = if (_startHourOffset.value > 0 || _customDateLabel.value != null) {
+            _departureMillis.value
+        } else {
+            null
+        }
         val fixedGeometrySnapshot = importedGeometry
         val isImportedSnapshot = importedGeometry != null
         val isLoopSnapshot = _isLoopCompleted.value
@@ -761,6 +918,7 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
             waypoints = pts,
             routeGeometry = geomSnapshot,
             elevationProfile = elevProfileSnapshot,
+            plannedDepartureMillis = plannedDepartureSnapshot,
             importedRoute = isImportedSnapshot,
             isDemo = existing?.isDemo ?: false,
             isLoopCompleted = isLoopSnapshot,
@@ -828,6 +986,19 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         _plannedDistanceMiles.value = ride.totalDistanceMiles
         _plannedDurationMinutes.value = ride.estimatedMinutes
         _riderSpeedMph.value = ride.averageSpeedMph
+        val now = System.currentTimeMillis()
+        val plannedDep = ride.plannedDepartureMillis
+        if (plannedDep != null && plannedDep > now) {
+            val diffMin = ((plannedDep - now) / 60_000L).coerceAtLeast(0L)
+            _startHourOffset.value = ((diffMin + 30L) / 60L).toInt().coerceIn(0, 16 * 24 - 1)
+            _departureMillis.value = plannedDep
+            val zdt = Instant.ofEpochMilli(plannedDep).atZone(ZoneId.systemDefault())
+            _customDateLabel.value = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a", Locale.US).format(zdt)
+        } else {
+            _startHourOffset.value = 0
+            _customDateLabel.value = null
+            _departureMillis.value = now
+        }
         _requestedTab.value = 0
         recalculateActiveRoute()
     }
@@ -856,11 +1027,12 @@ class VelocastViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _isRefreshingRides.value = true
             val currentRides = _savedRides.value
+            val nowMillis = System.currentTimeMillis()
             val updatedRides = currentRides.map { ride ->
                 val calc = repository.calculateRouteForecast(
                     rawPoints = ride.waypoints,
                     avgSpeedMph = ride.averageSpeedMph,
-                    startHourOffset = 0,
+                    startHourOffset = hourOffsetForRide(ride, nowMillis),
                     fixedGeometry = if (ride.importedRoute && ride.routeGeometry.size >= 2) ride.routeGeometry else null
                 )
                 ride.copy(

@@ -4,6 +4,8 @@ import com.medusko.velocast.data.AppPreferences
 import com.medusko.velocast.model.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class CyclingMathTest {
 
@@ -104,5 +106,62 @@ class CyclingMathTest {
         val (crossImpact, _, crossComp) = CyclingMath.analyzeWindOnSegment(0, 270, 15.0)
         assertEquals(WindImpact.CROSSWIND, crossImpact)
         assertTrue(crossComp > 14.0)
+    }
+
+    @Test
+    fun breaksShiftRemainingSpotArrivalsAndFormatScheduleWithRestingParentheses() {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val startZdt = LocalDate.of(2026, 12, 30).atTime(9, 0).atZone(zone)
+        val startMillis = startZdt.toInstant().toEpochMilli()
+
+        val rawPoints = listOf(
+            RouteWaypoint(0, "Start", 37.429, -122.255, distanceFromStartMiles = 0.0),
+            RouteWaypoint(1, "Base", 37.396, -122.246, distanceFromStartMiles = 3.5),
+            RouteWaypoint(2, "Summit", 37.372, -122.253, distanceFromStartMiles = 7.0, breakMinutes = 25),
+            RouteWaypoint(3, "Ridge", 37.425, -122.314, distanceFromStartMiles = 13.0, breakMinutes = 15),
+            RouteWaypoint(4, "Finish", 37.429, -122.255, distanceFromStartMiles = 18.0)
+        )
+
+        val timed = CyclingMath.applyWaypointTiming(
+            waypoints = rawPoints,
+            avgSpeedMph = 15.0,
+            totalDistanceMiles = 18.0
+        )
+
+        // Pure riding minutes at 15 mph: 0, 14, 28, 52, 72
+        // Breaks: +25m after index 2, +15m after index 3 (total +40m rest)
+        assertEquals(0, timed[0].arrivalMinutesFromStart)
+        assertEquals(14, timed[1].arrivalMinutesFromStart)
+        assertEquals(28, timed[2].arrivalMinutesFromStart)
+        assertEquals(52 + 25, timed[3].arrivalMinutesFromStart)
+        assertEquals(72 + 40, timed[4].arrivalMinutesFromStart)
+
+        assertEquals("9:00 AM", CyclingMath.formatEtaClock(startMillis, timed[0].arrivalMinutesFromStart, zone))
+        assertEquals("9:28 AM +25m", CyclingMath.formatEtaBadgeText(startMillis, timed[2].arrivalMinutesFromStart, timed[2].breakMinutes, zone))
+        assertEquals("10:17 AM", CyclingMath.formatEtaClock(startMillis, timed[3].arrivalMinutesFromStart, zone))
+        assertEquals("10:52 AM", CyclingMath.formatEtaClock(startMillis, timed[4].arrivalMinutesFromStart, zone))
+
+        val scheduleWithRest = CyclingMath.formatRideScheduleSummary(
+            startTimeMillis = startMillis,
+            estimatedRidingMinutes = 72,
+            waypoints = timed,
+            nowMillis = startMillis,
+            zoneId = zone
+        )
+        assertEquals("Starts 9:00 AM • Ends ~10:52 AM (40m resting)", scheduleWithRest)
+
+        val noBreakTimed = CyclingMath.applyWaypointTiming(
+            waypoints = rawPoints.map { it.copy(breakMinutes = 0) },
+            avgSpeedMph = 15.0,
+            totalDistanceMiles = 18.0
+        )
+        val scheduleZeroRest = CyclingMath.formatRideScheduleSummary(
+            startTimeMillis = startMillis,
+            estimatedRidingMinutes = 72,
+            waypoints = noBreakTimed,
+            nowMillis = startMillis,
+            zoneId = zone
+        )
+        assertEquals("Starts 9:00 AM • Ends ~10:12 AM (0m resting)", scheduleZeroRest)
     }
 }

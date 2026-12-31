@@ -934,8 +934,6 @@ class VelocastRepository(private val prefs: AppPreferences) {
                 0
             }
 
-            val minutesFromStart = ((cumulativeMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
-            val etaLabel = if (i == 0) "Start" else "+${minutesFromStart}m"
             val isOverlap = i > 0 && (
                     pt.overlapsStart ||
                     CyclingMath.haversineMiles(rawPoints[0].latitude, rawPoints[0].longitude, pt.latitude, pt.longitude) <= 0.20
@@ -945,7 +943,6 @@ class VelocastRepository(private val prefs: AppPreferences) {
                 pt.copy(
                     index = i,
                     distanceFromStartMiles = cumulativeMiles,
-                    etaLabel = etaLabel,
                     bearingDeg = bearing,
                     overlapsStart = isOverlap,
                     hasNearbyCamera = hasCameraWithin5Miles(pt.latitude, pt.longitude)
@@ -957,15 +954,19 @@ class VelocastRepository(private val prefs: AppPreferences) {
             totalRoadMiles = enrichedSteps.lastOrNull()?.distanceFromStartMiles ?: 0.0
         }
         val totalMinutes = ((totalRoadMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
+        val timedSteps = CyclingMath.applyWaypointTiming(
+            waypoints = enrichedSteps,
+            avgSpeedMph = avgSpeedMph,
+            totalDistanceMiles = totalRoadMiles
+        )
 
         // Sample up to 36 points along geometry + exact waypoint elevations in 1 batched elevation call
         // and 1 batched Open-Meteo forecast call (eliminates HTTP 429 rate-limit drops to 0 ft / 65°F)
         val profileSampleIndices = sampleGeometryIndices(geometry.size, maxSamples = 36)
         val profileCoords = profileSampleIndices.map { geometry[it] }
-        val wpCoords = enrichedSteps.map { Pair(it.latitude, it.longitude) }
-        val wpWeatherRequests = enrichedSteps.map { wp ->
-            val wpMinutes = ((wp.distanceFromStartMiles / avgSpeedMph.coerceAtLeast(5.0)) * 60.0).roundToInt()
-            val wpHourOffset = startHourOffset + (wpMinutes / 60)
+        val wpCoords = timedSteps.map { Pair(it.latitude, it.longitude) }
+        val wpWeatherRequests = timedSteps.map { wp ->
+            val wpHourOffset = ((startHourOffset * 60 + wp.arrivalMinutesFromStart + 30) / 60).coerceAtLeast(0)
             Triple(wp.latitude, wp.longitude, wpHourOffset)
         }
 
@@ -978,7 +979,7 @@ class VelocastRepository(private val prefs: AppPreferences) {
                     WeatherApiOption.OPEN_WEATHER_MAP -> "OpenWeatherMap"
                 }
                 val batch = fetchOpenMeteoBatch(wpWeatherRequests, baseLabel)
-                enrichedSteps.mapIndexed { idx, wp ->
+                timedSteps.mapIndexed { idx, wp ->
                     val reqOffset = wpWeatherRequests[idx].third
                     val weather = batch.getOrNull(idx)
                         ?: wp.weather

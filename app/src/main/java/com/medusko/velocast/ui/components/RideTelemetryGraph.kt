@@ -51,6 +51,7 @@ fun RideTelemetryGraph(
     elevationProfile: List<ElevationSample>,
     totalDistanceMiles: Double,
     units: UnitPreferences,
+    startTimeMillis: Long = System.currentTimeMillis(),
     renderKey: Long = 0L,
     modifier: Modifier = Modifier
 ) {
@@ -174,8 +175,10 @@ fun RideTelemetryGraph(
                             overflow = TextOverflow.Ellipsis
                         )
                         val elevVal = if (activeWp.elevationFeet > 0) activeWp.elevationFeet else (activeWeather?.elevationFeet ?: 0)
+                        val etaClock = CyclingMath.formatEtaClock(startTimeMillis, activeWp.arrivalMinutesFromStart)
+                        val breakSuffix = if (activeWp.breakMinutes > 0) " • +${CyclingMath.formatDurationCompact(activeWp.breakMinutes)} rest" else ""
                         Text(
-                            text = "${CyclingMath.formatDistance(activeWp.distanceFromStartMiles, units)} (${activeWp.etaLabel}) • Elev ${CyclingMath.formatElevation(elevVal, units)}",
+                            text = "ETA $etaClock (${activeWp.etaLabel})$breakSuffix • ${CyclingMath.formatDistance(activeWp.distanceFromStartMiles, units)} • Elev ${CyclingMath.formatElevation(elevVal, units)}",
                             fontSize = 10.5.sp,
                             color = onSurfaceVariantColor,
                             maxLines = 1,
