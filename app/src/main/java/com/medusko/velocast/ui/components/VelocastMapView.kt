@@ -69,6 +69,7 @@ import org.osmdroid.views.Projection
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.views.overlay.infowindow.InfoWindow
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
@@ -388,6 +389,7 @@ fun VelocastMapView(
                     }
 
                     val activeSelectedIdx = selectedWaypointIndex
+                    InfoWindow.closeAllInfoWindowsOn(mapView)
                     mapView.overlays.clear()
                     dragTracker.waypointMarkers.clear()
                     dragTracker.cameraMarkers.clear()
@@ -424,6 +426,8 @@ fun VelocastMapView(
                     if (polyPoints.size >= 2) {
                         val casing = Polyline(mapView).apply {
                             setPoints(polyPoints)
+                            infoWindow = null
+                            setOnClickListener { _, _, _ -> false }
                             outlinePaint.color = AndroidColor.parseColor("#08142C")
                             outlinePaint.strokeWidth = 17f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
@@ -432,6 +436,8 @@ fun VelocastMapView(
                         }
                         val line = Polyline(mapView).apply {
                             setPoints(polyPoints)
+                            infoWindow = null
+                            setOnClickListener { _, _, _ -> false }
                             outlinePaint.color = AndroidColor.parseColor("#2979FF")
                             outlinePaint.strokeWidth = 10.5f
                             outlinePaint.strokeCap = Paint.Cap.ROUND
@@ -467,17 +473,15 @@ fun VelocastMapView(
 
                     // 4. Waypoint Markers with Clock ETA Badges
                     waypoints.forEachIndexed { idx, wp ->
-                        val etaBadge = CyclingMath.formatEtaBadgeText(
+                        val etaClock = CyclingMath.formatEtaClock(
                             startTimeMillis = startTimeMillis,
-                            offsetMinutes = wp.arrivalMinutesFromStart,
-                            breakMinutes = wp.breakMinutes
+                            offsetMinutes = wp.arrivalMinutesFromStart
                         )
                         val markerArt = createBikeWaypointMarkerDrawable(
                             context = context,
                             pointNumber = idx + 1,
                             impact = wp.windImpact,
-                            etaText = etaBadge,
-                            breakMinutes = wp.breakMinutes,
+                            etaText = etaClock,
                             isSelected = activeSelectedIdx == idx
                         )
                         val marker = Marker(mapView).apply {
@@ -626,9 +630,9 @@ fun VelocastMapView(
                             ) {
                                 Text(
                                     text = if (isEditable) {
-                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Each point shows its estimated arrival time. Drag any point to move it, drop a point onto Point 1 to complete a loop, or tap any point to view conditions and add a break."
+                                        "Tap map to add up to ${CyclingMath.MAX_WAYPOINTS} bike points. Drag any point to move it, drop a point onto Point 1 to complete a loop, or tap any point on the map to view conditions and take a break."
                                     } else {
-                                        "Tap any point marker on the route to inspect arrival temperature, wind, gusts, rain chance, UV, and ETA, or to schedule a break at that stop."
+                                        "Read-only ride map. Tap any point marker on the route to inspect arrival temperature, wind, gusts, rain chance, UV, and estimated time of arrival."
                                     },
                                     color = Color(0xFFE5ECF6),
                                     fontSize = 10.5.sp,
@@ -679,7 +683,7 @@ fun VelocastMapView(
                                 border = BorderStroke(1.dp, Color(0xFF334360))
                             ) {
                                 Text(
-                                    text = "Tap any point for conditions & breaks",
+                                    text = "Tap any point for arrival conditions",
                                     color = Color(0xFFD6DCE8),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -817,8 +821,7 @@ fun VelocastMapView(
                         other.index != wp.index &&
                             CyclingMath.haversineMiles(wp.latitude, wp.longitude, other.latitude, other.longitude) <= 0.06
                     }
-                    val canTakeBreakHere = onTakeBreakAtWaypoint != null &&
-                        (wp.index < waypoints.lastIndex || waypoints.size == 1)
+                    val canTakeBreakHere = isEditable && onTakeBreakAtWaypoint != null
                     val canCompleteLoopFromFirst = isEditable &&
                         wp.index == 0 &&
                         waypoints.size in 2 until CyclingMath.MAX_WAYPOINTS &&
@@ -1248,7 +1251,6 @@ private fun createBikeWaypointMarkerDrawable(
     pointNumber: Int,
     impact: WindImpact,
     etaText: String,
-    breakMinutes: Int = 0,
     isSelected: Boolean = false
 ): MarkerArtResult {
     val density = context.resources.displayMetrics.density
@@ -1256,7 +1258,7 @@ private fun createBikeWaypointMarkerDrawable(
     val circleRadius = 14.8f * density
 
     val etaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (breakMinutes > 0) AndroidColor.parseColor("#FDE68A") else AndroidColor.WHITE
+        color = AndroidColor.WHITE
         textSize = 8.4f * density
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
@@ -1348,26 +1350,6 @@ private fun createBikeWaypointMarkerDrawable(
     }
     val textY = by - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(pointNumber.toString(), bx, textY, textPaint)
-
-    // Optional Break Indicator Badge (top-left of bike circle)
-    if (breakMinutes > 0) {
-        val restR = 6.2f * density
-        val rx = cx - circleRadius * 0.74f
-        val ry = cy - circleRadius * 0.74f
-        val restFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.parseColor("#F59E0B")
-            style = Paint.Style.FILL
-        }
-        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.parseColor("#08111E")
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * density
-            strokeCap = Paint.Cap.ROUND
-        }
-        canvas.drawCircle(rx, ry, restR, restFill)
-        canvas.drawLine(rx - 1.7f * density, ry - 2.4f * density, rx - 1.7f * density, ry + 2.4f * density, barPaint)
-        canvas.drawLine(rx + 1.7f * density, ry - 2.4f * density, rx + 1.7f * density, ry + 2.4f * density, barPaint)
-    }
 
     // Bottom Clock ETA Pill
     val pillRect = RectF(cx - pillWidth * 0.5f, pillTop, cx + pillWidth * 0.5f, pillBottom)
